@@ -1,0 +1,100 @@
+Private Function HasOtherVisibleSheet(ByVal wb As Workbook) As Boolean
+    Dim sh As Object
+    For Each sh In wb.Sheets
+        If sh.Visible = xlSheetVisible Then
+            If StrComp(CStr(sh.Name), SHEET_NAME_TEXT, vbTextCompare) <> 0 And _
+               StrComp(CStr(sh.Name), SHEET_NAME_LAYOUT, vbTextCompare) <> 0 Then
+                HasOtherVisibleSheet = True
+                Exit Function
+            End If
+        End If
+    Next sh
+End Function
+
+Private Function GetFso() As Object
+    Set GetFso = CreateObject("Scripting.FileSystemObject")
+End Function
+
+Private Function RangeTo2DArray(ByVal rng As Range) As Variant
+    Dim arr() As Variant
+    If rng Is Nothing Then
+        RangeTo2DArray = Empty
+    ElseIf rng.Cells.CountLarge = 1 Then
+        ReDim arr(1 To 1, 1 To 1)
+        arr(1, 1) = rng.Value2
+        RangeTo2DArray = arr
+    Else
+        RangeTo2DArray = rng.Value2
+    End If
+End Function
+
+Private Function JoinStringSlice(ByRef arr() As String, ByVal Count As Long, ByVal delimiter As String) As String
+    Dim i As Long
+    Dim totalLen As Long
+    Dim delimLen As Long
+    Dim pos As Long
+    Dim buf As String
+    Dim partLen As Long
+
+    If Count <= 0 Then Exit Function
+    If Count = 1 Then
+        JoinStringSlice = arr(1)
+        Exit Function
+    End If
+
+    delimLen = Len(delimiter)
+    For i = 1 To Count
+        totalLen = totalLen + Len(arr(i))
+    Next i
+    totalLen = totalLen + delimLen * (Count - 1)
+    If totalLen <= 0 Then Exit Function
+
+    buf = Space$(totalLen)
+    pos = 1
+    For i = 1 To Count
+        If i > 1 And delimLen > 0 Then
+            Mid$(buf, pos, delimLen) = delimiter
+            pos = pos + delimLen
+        End If
+        partLen = Len(arr(i))
+        If partLen > 0 Then
+            Mid$(buf, pos, partLen) = arr(i)
+            pos = pos + partLen
+        End If
+    Next i
+
+    JoinStringSlice = buf
+End Function
+
+Private Function ParsePageNumber(ByVal idStr As String, ByVal fallbackNo As Long) As Long
+    Dim i As Long
+    Dim code As Integer
+    Dim digits As String
+
+    For i = 1 To Len(idStr)
+        code = AscW(Mid$(idStr, i, 1))
+        If code >= 48 And code <= 57 Then
+            digits = digits & ChrW$(code)
+            If Len(digits) > 9 Then
+                ParsePageNumber = fallbackNo
+                Exit Function
+            End If
+        ElseIf Len(digits) > 0 Then
+            Exit For
+        End If
+    Next i
+
+    If Len(digits) > 0 Then
+        ParsePageNumber = CLng(digits)
+    Else
+        ParsePageNumber = fallbackNo
+    End If
+End Function
+
+Private Function SafeStr(ByVal v As Variant) As String
+    If IsError(v) Or IsNull(v) Or IsEmpty(v) Then
+        SafeStr = ""
+    Else
+        SafeStr = CStr(v)
+    End If
+End Function

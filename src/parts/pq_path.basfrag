@@ -1,0 +1,150 @@
+Private Function ChoosePdfFileDialog(ByRef outPath As String, ByRef outCode As String, ByRef outMsg As String) As Boolean
+    Dim picker As Object
+    Dim number As Long, source As String, description As String
+    On Error GoTo Failed
+    outPath = "": outCode = "": outMsg = ""
+    Set picker = Application.FileDialog(3)
+    With picker
+        .Title = "読み込むPDFファイルを選択してください"
+        .AllowMultiSelect = False
+        .Filters.Clear
+        .Filters.Add "PDFファイル", "*.pdf"
+        If .Show <> -1 Then
+            outCode = "CANCELLED"
+            outMsg = "PDFファイルの選択がキャンセルされました。"
+            Exit Function
+        End If
+        outPath = Trim$(CStr(.SelectedItems(1)))
+    End With
+    ChoosePdfFileDialog = True
+    Exit Function
+Failed:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    If number = 18 Then
+        outCode = "CANCELLED"
+        outMsg = "PDFファイルの選択を中止しました。"
+    Else
+        outCode = "DIALOG_ERROR"
+        outMsg = "ファイル選択ダイアログを開けませんでした (" & CStr(number) & "): " & description
+    End If
+    PQRecordFailure outCode, outMsg, "SELECT_FILE", number, source, description
+End Function
+
+Private Function ResolvePathArgument(ByVal rawArg As Variant, ByRef outPath As String) As Boolean
+    Dim value As Variant
+    Dim number As Long, source As String, description As String
+    On Error GoTo Invalid
+    outPath = ""
+    If IsArray(rawArg) Then Exit Function
+    If IsObject(rawArg) Then
+        If TypeName(rawArg) <> "Range" Then Exit Function
+        If rawArg.Cells.CountLarge <> 1 Then Exit Function
+        value = rawArg.Value2
+    Else
+        value = rawArg
+    End If
+    If IsError(value) Or IsNull(value) Or IsEmpty(value) Then Exit Function
+    If VarType(value) <> vbString Then Exit Function
+    outPath = Trim$(CStr(value))
+    If Len(outPath) = 0 Or InStr(1, outPath, vbNullChar, vbBinaryCompare) > 0 Then Exit Function
+    ResolvePathArgument = True
+    Exit Function
+Invalid:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    If number = 18 Then Err.Raise number, source, description
+    PQRecordFailure "EMPTY_PATH", "PDFファイルのパスを空でない文字列で指定してください。", "VALIDATE_PATH", number, source, description
+End Function
+
+Private Function ResolveBooleanOption(ByVal rawArg As Variant, ByRef outValue As Boolean) As Boolean
+    Dim value As Variant
+    Dim number As Long, source As String, description As String
+    On Error GoTo Invalid
+    If IsArray(rawArg) Then Exit Function
+    If IsObject(rawArg) Then
+        If TypeName(rawArg) <> "Range" Then Exit Function
+        If rawArg.Cells.CountLarge <> 1 Then Exit Function
+        value = rawArg.Value2
+    Else
+        value = rawArg
+    End If
+    If VarType(value) = vbBoolean Then
+        outValue = CBool(value)
+        ResolveBooleanOption = True
+    End If
+    Exit Function
+Invalid:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    If number = 18 Then Err.Raise number, source, description
+    PQRecordFailure "INVALID_OPTION", "表示設定にはTrueまたはFalseを指定してください。", "VALIDATE_OPTIONS", number, source, description
+End Function
+
+Private Function ValidatePdfFilePath(ByRef cleanPath As String, ByRef outCode As String, ByRef outMsg As String) As Boolean
+    Dim absolutePath As Boolean
+    Dim serverEnd As Long, shareEnd As Long
+    Dim number As Long, source As String, description As String
+    On Error GoTo InvalidPath
+    outCode = "": outMsg = ""
+    If Len(cleanPath) = 0 Then
+        outCode = "EMPTY_PATH"
+        outMsg = "PDFファイルのパスが空または不正です。"
+        Exit Function
+    End If
+    If InStr(1, cleanPath, vbNullChar, vbBinaryCompare) > 0 Or _
+       InStr(1, cleanPath, vbCr, vbBinaryCompare) > 0 Or _
+       InStr(1, cleanPath, vbLf, vbBinaryCompare) > 0 Or _
+       InStr(1, cleanPath, "://", vbBinaryCompare) > 0 Then
+        outCode = "INVALID_PATH"
+        outMsg = "ローカルの絶対パスまたはUNCパスを指定してください。URLは使用できません。"
+        Exit Function
+    End If
+
+    ' Validate the original form before normalization makes a relative path absolute.
+    If Len(cleanPath) >= 3 Then
+        absolutePath = (Left$(cleanPath, 1) Like "[A-Za-z]") And (Mid$(cleanPath, 2, 2) = ":\")
+    End If
+    If Not absolutePath And Left$(cleanPath, 2) = "\\" Then
+        If Left$(cleanPath, 4) <> "\\?\" And Left$(cleanPath, 4) <> "\\.\" And Left$(cleanPath, 3) <> "\\\" Then
+            serverEnd = InStr(3, cleanPath, "\", vbBinaryCompare)
+            If serverEnd > 3 Then
+                shareEnd = InStr(serverEnd + 1, cleanPath, "\", vbBinaryCompare)
+                absolutePath = (shareEnd > serverEnd + 1 And shareEnd < Len(cleanPath))
+            End If
+        End If
+    End If
+    If Not absolutePath Then
+        outCode = "INVALID_PATH"
+        outMsg = "ドライブ文字で始まる絶対パス、またはサーバー名・共有名を含む標準UNCパスを指定してください。"
+        Exit Function
+    End If
+    cleanPath = GetFso().GetAbsolutePathName(cleanPath)
+    If StrComp(GetFso().GetExtensionName(cleanPath), "pdf", vbTextCompare) <> 0 Then
+        outCode = "INVALID_EXTENSION"
+        outMsg = "PDFファイル（.pdf）を指定してください: " & cleanPath
+        Exit Function
+    End If
+    If Not FileExistsUnicode(cleanPath) Then
+        outCode = "FILE_NOT_FOUND"
+        outMsg = "PDFファイルが見つかりません: " & cleanPath
+        Exit Function
+    End If
+    ValidatePdfFilePath = True
+    Exit Function
+InvalidPath:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    If number = 18 Then
+        ResolveRuntimeError number, description, source, "INVALID_PATH", outCode, outMsg
+    Else
+        outCode = "INVALID_PATH"
+        outMsg = "PDFファイルのパスを確認できませんでした (" & CStr(number) & "): " & description
+    End If
+    PQRecordFailure outCode, outMsg, "VALIDATE_PATH", number, source, description
+End Function
+
+Private Function FileExistsUnicode(ByVal filePath As String) As Boolean
+    ' The caller records any native failure; an exception is not a missing file.
+    FileExistsUnicode = GetFso().FileExists(filePath)
+End Function
+
+Private Function IsWorksheetFormulaCall() As Boolean
+    IsWorksheetFormulaCall = (TypeName(Application.Caller) = "Range")
+End Function

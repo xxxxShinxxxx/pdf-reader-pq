@@ -1,0 +1,17 @@
+# Runtime evidence can contain local paths, process IDs and workbook metadata.
+/artifacts/
+
+# Local Python environments and caches.
+.venv/
+__pycache__/
+*.py[cod]
+
+# Office lock files and editor metadata.
+~$*
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Disposable fault-injection BAS files are not distribution modules.
+/tests/focused/generated/

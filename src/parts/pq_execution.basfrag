@@ -1,0 +1,193 @@
+Private Sub BeginAppSession(ByRef state As APP_SESSION_STATE, ByVal manageStatusBar As Boolean)
+    Dim value As Variant
+    mCurrentStage = "SETUP"
+    state.prevCancel = Application.EnableCancelKey
+    state.hasCancel = True: mSessionActive = True
+    mCritical = False: mInFinish = False: mStatusStage = "": mStatusWritable = False
+    Application.EnableCancelKey = xlErrorHandler
+    state.prevEvents = Application.EnableEvents
+    If state.prevEvents Then
+        state.hasEvents = True
+        Application.EnableEvents = False
+    End If
+    state.prevAlerts = Application.DisplayAlerts
+    If state.prevAlerts Then
+        state.hasAlerts = True
+        Application.DisplayAlerts = False
+    End If
+    If PQCaptureOptional("ScreenUpdating", value) Then
+        state.prevScreen = CBool(value)
+        If state.prevScreen Then
+            state.hasScreen = True
+            PQSetOptional "ScreenUpdating", False
+        End If
+    End If
+    PQCaptureView state
+    If manageStatusBar Then
+        If PQCaptureOptional("StatusBar", value) Then
+            state.prevStatus = value: state.hasStatus = True: mStatusWritable = True
+        End If
+        If PQCaptureOptional("DisplayStatusBar", value) Then
+            state.prevDisplayStatus = CBool(value)
+            If Not state.prevDisplayStatus Then
+                state.hasDisplayStatus = True
+                PQSetOptional "DisplayStatusBar", True
+            End If
+        End If
+    End If
+End Sub
+
+Private Sub EndAppSession(ByRef state As APP_SESSION_STATE)
+    If Not mSessionActive And Not state.hasCancel Then Exit Sub
+    PQSetStage "CLEANUP"
+    PQDisableCancellationForCleanup
+    If Not mReadCloseAttempted Then
+        mReadCloseAttempted = True
+        PQCloseOwnedWorkbook mReadBook, "PDF reading"
+    End If
+    PQRestoreView state
+    If state.hasEvents Then PQRestoreCritical "EnableEvents", state.prevEvents
+    If state.hasAlerts Then PQRestoreCritical "DisplayAlerts", state.prevAlerts
+    If state.hasScreen Then PQSetOptional "ScreenUpdating", state.prevScreen
+    If state.hasStatus Then PQSetOptional "StatusBar", state.prevStatus
+    If state.hasDisplayStatus Then PQSetOptional "DisplayStatusBar", state.prevDisplayStatus
+    If state.hasCancel Then PQRestoreCritical "EnableCancelKey", state.prevCancel
+    mSessionActive = False: mStatusWritable = False: mStatusStage = "": mCritical = False
+End Sub
+
+Private Sub PQSetStage(ByVal stage As String)
+    Dim message As String, number As Long, source As String, description As String
+    mCurrentStage = stage
+    If Not mSessionActive Or Not mStatusWritable Then Exit Sub
+    If stage = mStatusStage Then Exit Sub
+    Select Case stage
+        Case "READ_PDF": message = "PDF Reader PQ：PDFを読み取っています"
+        Case "PARSE_DATA": message = "PDF Reader PQ：データを解析しています"
+        Case "WRITE_OUTPUT": message = "PDF Reader PQ：シートを更新しています"
+        Case "CLEANUP": message = "PDF Reader PQ：終了処理を行っています"
+        Case Else: Exit Sub
+    End Select
+    mStatusStage = stage
+    On Error GoTo Unavailable
+    Application.StatusBar = message
+    Exit Sub
+Unavailable:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    mStatusWritable = False
+    If number = 18 And Not mCritical And Not mInFinish Then Err.Raise number, source, description
+    PQWarn "StatusBar: " & CStr(number) & " " & description
+End Sub
+
+Private Sub PQCheckCancel()
+    If mSessionActive And Not mCritical And Not mInFinish Then DoEvents
+End Sub
+
+Private Sub PQBeginCritical()
+    mCritical = True
+    Application.EnableCancelKey = xlDisabled
+End Sub
+
+Private Sub PQEndCritical()
+    If mSessionActive And Not mInFinish Then PQRestoreCritical "EnableCancelKey", xlErrorHandler
+    mCritical = False
+End Sub
+
+Private Sub PQDisableCancellationForCleanup()
+    Dim number As Long, source As String, description As String
+    On Error Resume Next
+    Err.Clear
+    PQBeginCritical
+    number = Err.Number: source = Err.Source: description = Err.Description
+    Err.Clear
+    On Error GoTo 0
+    If number <> 0 Then
+        PQRecordFailure "CLEANUP_FAILED", "終了処理中の取消を制御できませんでした。", _
+            "CLEANUP", number, source, description, 3, "MODULE_SESSION"
+    End If
+End Sub
+
+Private Sub PQRestoreCritical(ByVal name As String, ByVal value As Variant)
+    Dim actual As Variant, number As Long, source As String, description As String
+    On Error GoTo Failed
+    CallByName Application, name, VbLet, value
+    actual = CallByName(Application, name, VbGet)
+    If actual <> value Then RaiseReaderError "CLEANUP_FAILED", name & "の復元値が一致しません。"
+    Exit Sub
+Failed:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    PQRecordFailure "CLEANUP_FAILED", name & "の復元に失敗しました。 " & description, _
+        "RESTORE_" & UCase$(name), number, source, description, 3, "MODULE_SESSION"
+End Sub
+
+Private Function PQCaptureOptional(ByVal name As String, ByRef value As Variant) As Boolean
+    Dim number As Long, source As String, description As String
+    On Error GoTo Unavailable
+    value = CallByName(Application, name, VbGet)
+    PQCaptureOptional = True
+    Exit Function
+Unavailable:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    If number = 18 And Not mCritical And Not mInFinish Then Err.Raise number, source, description
+    PQWarn name & ": " & CStr(number) & " " & description
+End Function
+
+Private Sub PQSetOptional(ByVal name As String, ByVal value As Variant)
+    Dim number As Long, source As String, description As String
+    On Error GoTo Unavailable
+    CallByName Application, name, VbLet, value
+    Exit Sub
+Unavailable:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    If number = 18 And Not mCritical And Not mInFinish Then Err.Raise number, source, description
+    PQWarn name & ": " & CStr(number) & " " & description
+End Sub
+
+Private Sub PQCaptureView(ByRef state As APP_SESSION_STATE)
+    Dim number As Long, source As String, description As String
+    On Error GoTo Unavailable
+    Set state.prevWorkbook = Application.ActiveWorkbook
+    Set state.prevSheet = Application.ActiveSheet
+    Exit Sub
+Unavailable:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    If number = 18 Then Err.Raise number, source, description
+    PQWarn "View: " & CStr(number) & " " & description
+End Sub
+
+Private Sub PQRestoreView(ByRef state As APP_SESSION_STATE)
+    On Error GoTo Unavailable
+    If WorkbookIsOpen(state.prevWorkbook) Then
+        state.prevWorkbook.Activate
+        If Not state.prevSheet Is Nothing Then
+            If state.prevSheet.Visible = xlSheetVisible Then state.prevSheet.Activate
+        End If
+    End If
+    Exit Sub
+Unavailable:
+    PQWarn "View: " & CStr(Err.Number) & " " & Err.Description
+End Sub
+
+Private Function WorkbookIsOpen(ByVal target As Workbook) As Boolean
+    Dim wb As Workbook
+    If target Is Nothing Then Exit Function
+    For Each wb In Application.Workbooks
+        If wb Is target Then WorkbookIsOpen = True: Exit Function
+    Next wb
+End Function
+
+Private Function PQCloseOwnedWorkbook(ByRef wb As Workbook, ByVal purpose As String) As Boolean
+    Dim name As String, number As Long, source As String, description As String
+    On Error GoTo Failed
+    If wb Is Nothing Then PQCloseOwnedWorkbook = True: Exit Function
+    name = wb.Name
+    If wb Is ThisWorkbook Then RaiseReaderError "CLEANUP_FAILED", "出力先ブックを一時ブックとして閉じることはできません。"
+    If WorkbookIsOpen(wb) Then wb.Close SaveChanges:=False
+    If WorkbookIsOpen(wb) Then RaiseReaderError "CLEANUP_FAILED", "一時ブックを閉じられませんでした。"
+    Set wb = Nothing
+    PQCloseOwnedWorkbook = True
+    Exit Function
+Failed:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    PQRecordFailure "CLEANUP_FAILED", purpose & " / " & name & ": " & description, _
+        "CLOSE_TEMP", number, source, description, 3, "MODULE_SESSION"
+End Function

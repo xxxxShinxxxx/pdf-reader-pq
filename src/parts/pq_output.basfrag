@@ -1,0 +1,582 @@
+' Output owns the A1-based rectangle recorded by the PQP1 tag, including headings.
+' Only values and ownership metadata are restored. User formatting and formulas are not retained.
+Private Function ValidateTargetWorkbookForWrite( _
+    ByVal wb As Workbook, ByVal showText As Boolean, ByVal showLayout As Boolean, _
+    ByRef outCode As String, ByRef outMsg As String) As Boolean
+
+    Dim ws As Worksheet, name As Variant, role As String, last As Long, cols As Long
+    Dim number As Long, source As String, description As String
+    On Error GoTo Failed
+    outCode = "": outMsg = ""
+    If Not wb Is ThisWorkbook Then RaiseReaderError "INVALID_WORKBOOK", "出力先はこのライブラリを取り込んだブックに限ります。"
+    If wb.IsAddin Then RaiseReaderError "INVALID_WORKBOOK", "通常のマクロ有効ブックに取り込んで実行してください。"
+    If wb.MultiUserEditing Then RaiseReaderError "INVALID_WORKBOOK", "共有ブックの変更履歴が有効な状態では実行できません。"
+    If wb.ProtectStructure Then RaiseReaderError "WORKBOOK_PROTECTED", "ブックの構成が保護されています。保護を解除してから再実行してください。"
+    For Each name In Array(SHEET_NAME_TEXT, SHEET_NAME_LAYOUT)
+        Set ws = PQFindWorksheet(wb, CStr(name))
+        If Not ws Is Nothing Then
+            If CStr(name) = SHEET_NAME_TEXT Then role = "TEXT" Else role = "LAYOUT"
+            PQReadOutputExtent ws, role, last, cols
+            If ws.ProtectContents Or ws.ProtectDrawingObjects Or ws.ProtectScenarios Then RaiseReaderError "SHEET_PROTECTED", "出力先シートの保護を解除してください: " & ws.Name
+        End If
+    Next
+    If Not showText And Not showLayout Then
+        If Not HasOtherVisibleSheet(wb) Then RaiseReaderError "NO_VISIBLE_SHEET", "両方の結果を隠すには、このブックに別の表示シートが1枚必要です。"
+    End If
+    ValidateTargetWorkbookForWrite = True
+    Exit Function
+Failed:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    outCode = PQOutputErrorCode(number, source): outMsg = description
+    PQRecordFailure outCode, outMsg, "OUTPUT_PREFLIGHT", number, source, description
+End Function
+
+Private Sub WriteResultToWorkbook( _
+    ByVal targetWb As Workbook, ByVal result As Object, _
+    ByVal showText As Boolean, ByVal showLayout As Boolean)
+
+    Dim plan As Object, snapshots As Collection, snap As Object
+    Dim backup As Workbook, wsText As Worksheet, wsLayout As Worksheet
+    Dim code As String, message As String, recovery As String
+    Dim number As Long, source As String, description As String
+    Dim critical As Boolean, changed As Boolean, rollbackFailed As Boolean
+    Dim i As Long, closed As Boolean
+    On Error GoTo Failed
+    mCommitState = "UNTOUCHED"
+    Set plan = PQBuildOutputPlan(result)
+    PQCheckCancel
+    If Not ValidateTargetWorkbookForWrite(targetWb, showText, showLayout, code, message) Then RaiseReaderError code, message
+    Set snapshots = New Collection
+    snapshots.Add PQOutputSnapshot(targetWb, SHEET_NAME_TEXT, "TEXT", CLng(plan("TextLast")), 4)
+    snapshots.Add PQOutputSnapshot(targetWb, SHEET_NAME_LAYOUT, "LAYOUT", CLng(plan("LayoutLast")), CLng(plan("LayoutCols")))
+    For Each snap In snapshots
+        PQPreflightOutput targetWb, snap
+    Next
+    ' No yield occurs after this point until writing, rollback, and backup cleanup finish.
+    critical = True
+    PQBeginCritical
+    For Each snap In snapshots
+        PQBackupOutput snap, backup
+    Next
+    PQSetStage "WRITE_OUTPUT"
+    For Each snap In snapshots
+        PQWriteOutput targetWb, snap, plan
+    Next
+    mCommitState = "PUBLISHED"
+    Set wsText = snapshots(1)("Sheet")
+    Set wsLayout = snapshots(2)("Sheet")
+    PQStyleOutput wsText, plan, False
+    PQStyleOutput wsLayout, plan, True
+    PQApplyOutputVisibility wsText, wsLayout, showText, showLayout
+    If CBool(snapshots(1)("Created")) Then PQConfigureOutputView wsText
+    If CBool(snapshots(2)("Created")) Then PQConfigureOutputView wsLayout
+    GoTo Cleanup
+Failed:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    PQRecordFailure PQOutputErrorCode(number, source), description, "OUTPUT", number, source, description
+    Resume Rollback
+Rollback:
+    On Error GoTo RecoveryFailed
+    If Not snapshots Is Nothing Then
+        For i = snapshots.Count To 1 Step -1
+            Set snap = snapshots(i)
+            If CBool(snap("Changed")) Or CBool(snap("Created")) Then
+                changed = True
+                If Not PQRestoreOutput(snap, targetWb) Then rollbackFailed = True
+            End If
+        Next
+    End If
+    If rollbackFailed Then
+        mCommitState = "ROLLBACK_FAILED"
+        recovery = "前回の出力値を復元できませんでした。このブックを上書き保存せず、残った出力と退避値を確認してください。"
+        If Not backup Is Nothing Then
+            recovery = recovery & vbCrLf & "退避ブック: " & backup.Name
+        End If
+        PQBlockOutput recovery
+    ElseIf changed Then
+        mCommitState = "ROLLED_BACK"
+    End If
+    GoTo Cleanup
+RecoveryFailed:
+    rollbackFailed = True: mCommitState = "ROLLBACK_FAILED"
+    PQRecordFailure "OUTPUT_ROLLBACK_FAILED", Err.Description, "ROLLBACK", Err.Number, Err.Source, Err.Description, 3, "WORKBOOK"
+    PQBlockOutput "出力の復旧を完了できませんでした。このブックを上書き保存せず、残っている退避ブックと出力値を確認してください。"
+    Resume Cleanup
+Cleanup:
+    On Error GoTo 0
+    If Not rollbackFailed Then
+        closed = PQCloseOwnedWorkbook(backup, "出力値の退避ブック")
+    End If
+    If critical Then PQEndCritical
+    If number <> 0 Then Err.Raise number, source, description
+End Sub
+
+Private Function PQOutputSnapshot( _
+    ByVal wb As Workbook, ByVal name As String, ByVal role As String, _
+    ByVal newLast As Long, ByVal newCols As Long) As Object
+
+    Dim snap As Object, ws As Worksheet, last As Long, cols As Long
+    Set snap = CreateObject("Scripting.Dictionary")
+    Set ws = PQFindWorksheet(wb, name)
+    Set snap("Sheet") = ws
+    snap("Name") = name: snap("Role") = role
+    snap("NewLast") = newLast: snap("NewCols") = newCols
+    snap("Changed") = False: snap("Created") = False
+    snap("OldLast") = 0&: snap("OldCols") = 0&
+    snap("OldTag") = ""
+    If Not ws Is Nothing Then
+        PQReadOutputExtent ws, role, last, cols
+        snap("OldLast") = last: snap("OldCols") = cols
+        snap("OldTag") = PQGetOutputTag(ws)
+    End If
+    Set PQOutputSnapshot = snap
+End Function
+
+Private Sub PQPreflightOutput(ByVal wb As Workbook, ByVal snap As Object)
+    Dim ws As Worksheet, oldLast As Long, oldCols As Long, newLast As Long, newCols As Long
+    Dim area As Range, owned As Range, obj As Object, limitSheet As Worksheet
+    oldLast = CLng(snap("OldLast")): oldCols = CLng(snap("OldCols"))
+    newLast = CLng(snap("NewLast")): newCols = CLng(snap("NewCols"))
+    PQCheckOutputSize newLast, newCols
+    If wb.Worksheets.Count > 0 Then
+        Set limitSheet = wb.Worksheets(1)
+        If newLast > limitSheet.Rows.Count Or newCols > limitSheet.Columns.Count Then RaiseReaderError "OUTPUT_LIMIT", "このブック形式の行数・列数の上限を超えています。"
+    ElseIf wb.FileFormat = xlExcel8 Or wb.FileFormat = xlExcel9795 Or wb.FileFormat = xlExcel5 Then
+        If newLast > 65536 Or newCols > 256 Then RaiseReaderError "OUTPUT_LIMIT", "このブック形式の行数・列数の上限を超えています。"
+    End If
+    Set ws = snap("Sheet")
+    If ws Is Nothing Then Exit Sub
+    If newLast > ws.Rows.Count Or newCols > ws.Columns.Count Or oldLast > ws.Rows.Count Or oldCols > ws.Columns.Count Then RaiseReaderError "OUTPUT_LIMIT", "このブック形式の行数・列数の上限を超えています。"
+    For Each area In PQRangeDifference(ws, newLast, newCols, oldLast, oldCols)
+        If Application.WorksheetFunction.CountA(area) <> 0 Then RaiseReaderError "OUTPUT_RANGE_CONFLICT", "出力の拡張先に値または数式があります。既存データを変更せず中止しました: " & ws.Name
+    Next
+    Set owned = Application.Union(ws.Range("A1").Resize(oldLast, oldCols), ws.Range("A1").Resize(newLast, newCols))
+    For Each obj In ws.ListObjects
+        If Not Application.Intersect(obj.Range, owned) Is Nothing Then RaiseReaderError "SHEET_CONFLICT", "出力の管理範囲にテーブルがあります: " & ws.Name
+    Next
+    For Each obj In ws.PivotTables
+        If Not Application.Intersect(obj.TableRange2, owned) Is Nothing Then RaiseReaderError "SHEET_CONFLICT", "出力の管理範囲にピボットテーブルがあります: " & ws.Name
+    Next
+    PQCheckOutputBoundary ws, oldLast, oldCols, newLast, newCols
+End Sub
+
+Private Function PQRangeDifference( _
+    ByVal ws As Worksheet, ByVal outerLast As Long, ByVal outerCols As Long, _
+    ByVal innerLast As Long, ByVal innerCols As Long) As Collection
+
+    Dim areas As New Collection, topLast As Long
+    If outerLast > innerLast Then areas.Add ws.Cells(innerLast + 1, 1).Resize(outerLast - innerLast, outerCols)
+    topLast = outerLast
+    If innerLast < topLast Then topLast = innerLast
+    If outerCols > innerCols And topLast > 0 Then areas.Add ws.Cells(1, innerCols + 1).Resize(topLast, outerCols - innerCols)
+    Set PQRangeDifference = areas
+End Function
+
+Private Sub PQCheckOutputBoundary( _
+    ByVal ws As Worksheet, ByVal oldLast As Long, ByVal oldCols As Long, _
+    ByVal newLast As Long, ByVal newCols As Long)
+
+    Dim edges As New Collection, edge As Range, cell As Range, merged As Range, flag As Variant
+    Dim bottom As Long, right As Long
+    edges.Add ws.Cells(oldLast, 1).Resize(1, oldCols)
+    edges.Add ws.Cells(1, oldCols).Resize(oldLast, 1)
+    edges.Add ws.Cells(newLast, 1).Resize(1, newCols)
+    edges.Add ws.Cells(1, newCols).Resize(newLast, 1)
+    For Each edge In edges
+        flag = edge.MergeCells
+        If IsNull(flag) Then flag = True
+        If CBool(flag) Then
+            For Each cell In edge.Cells
+                Set merged = cell.MergeArea
+                bottom = merged.Row + merged.Rows.Count - 1
+                right = merged.Column + merged.Columns.Count - 1
+                If Not ((bottom <= oldLast And right <= oldCols) Or (bottom <= newLast And right <= newCols)) Then
+                    RaiseReaderError "OUTPUT_RANGE_CONFLICT", "管理範囲の外まで続く結合セルがあります。既存データを変更せず中止しました: " & ws.Name
+                End If
+            Next
+        End If
+    Next
+End Sub
+
+Private Sub PQBackupOutput(ByVal snap As Object, ByRef backup As Workbook)
+    Dim ws As Worksheet, saved As Worksheet, values As Variant, area As Range
+    Set ws = snap("Sheet")
+    If ws Is Nothing Then Exit Sub
+    If backup Is Nothing Then
+        Set backup = Application.Workbooks.Add(xlWBATWorksheet)
+        Set saved = backup.Worksheets(1)
+    Else
+        Set saved = backup.Worksheets.Add(After:=backup.Worksheets(backup.Worksheets.Count))
+    End If
+    saved.Name = CStr(snap("Name"))
+    Set snap("Backup") = saved
+    values = ws.Range("A1").Resize(CLng(snap("OldLast")), CLng(snap("OldCols"))).Value2
+    PQProtectOutputValues values
+    Set area = saved.Range("A1").Resize(CLng(snap("OldLast")), CLng(snap("OldCols")))
+    area.NumberFormat = "@": area.Value2 = values
+    PQAssertNoOutputFormula area
+    saved.CustomProperties.Add Name:="PdfReaderPQBackupTarget", Value:=ws.Parent.Name & "!" & ws.Name
+    saved.CustomProperties.Add Name:="PdfReaderPQBackupTag", Value:=CStr(snap("OldTag"))
+End Sub
+
+Private Sub PQWriteOutput(ByVal wb As Workbook, ByVal snap As Object, ByVal plan As Object)
+    Dim ws As Worksheet, area As Range, oldLast As Long, oldCols As Long, newLast As Long, newCols As Long
+    Set ws = snap("Sheet")
+    oldLast = CLng(snap("OldLast")): oldCols = CLng(snap("OldCols"))
+    newLast = CLng(snap("NewLast")): newCols = CLng(snap("NewCols"))
+    If ws Is Nothing Then
+        Set ws = wb.Worksheets.Add(After:=wb.Sheets(wb.Sheets.Count))
+        Set snap("Sheet") = ws: snap("Created") = True
+        ws.Name = CStr(snap("Name"))
+    End If
+    snap("Changed") = True: mCommitState = "WRITING"
+    If oldLast > 0 Then ws.Range("A1").Resize(oldLast, oldCols).UnMerge
+    Set area = ws.Range("A1").Resize(newLast, newCols)
+    area.UnMerge
+    area.NumberFormat = "@"
+    If CStr(snap("Role")) = "TEXT" Then area.Value2 = plan("TextData") Else area.Value2 = plan("LayoutData")
+    If oldLast > 0 Then
+        For Each area In PQRangeDifference(ws, oldLast, oldCols, newLast, newCols)
+            area.Clear
+        Next
+    End If
+    PQAssertNoOutputFormula ws.Range("A1").Resize(newLast, newCols)
+    PQSetOutputTag ws, PQ_OUTPUT_TAG & "|" & CStr(snap("Role")) & "|" & CStr(newLast) & "|" & CStr(newCols)
+End Sub
+
+Private Function PQRestoreOutput(ByVal snap As Object, ByVal wb As Workbook) As Boolean
+    Dim ws As Worksheet, saved As Worksheet, area As Range, values As Variant, sh As Object
+    Dim oldLast As Long, oldCols As Long, newLast As Long, newCols As Long
+    Dim number As Long, source As String, description As String, deletedName As String
+    On Error GoTo Failed
+    Set ws = snap("Sheet")
+    If Not ws.Parent Is wb Then RaiseReaderError "OUTPUT_ROLLBACK_FAILED", "別のブックのシートは復旧操作の対象にしません。"
+    If CBool(snap("Created")) Then
+        deletedName = ws.Name
+        ws.Delete
+        For Each sh In wb.Sheets
+            If StrComp(CStr(sh.Name), deletedName, vbBinaryCompare) = 0 Then RaiseReaderError "OUTPUT_ROLLBACK_FAILED", "新しく作った出力シートを削除できませんでした。"
+        Next
+    Else
+        oldLast = CLng(snap("OldLast")): oldCols = CLng(snap("OldCols"))
+        newLast = CLng(snap("NewLast")): newCols = CLng(snap("NewCols"))
+        Set saved = snap("Backup")
+        values = saved.Range("A1").Resize(oldLast, oldCols).Value2
+        PQProtectOutputValues values
+        ws.Range("A1").Resize(newLast, newCols).UnMerge
+        Set area = ws.Range("A1").Resize(oldLast, oldCols)
+        area.UnMerge: area.NumberFormat = "@": area.Value2 = values
+        PQAssertNoOutputFormula area
+        For Each area In PQRangeDifference(ws, newLast, newCols, oldLast, oldCols)
+            area.Clear
+            If Application.WorksheetFunction.CountA(area) <> 0 Then RaiseReaderError "OUTPUT_ROLLBACK_FAILED", "新しい出力部分の消去を確認できませんでした。"
+        Next
+        PQSetOutputTag ws, CStr(snap("OldTag"))
+    End If
+    PQRestoreOutput = True
+    Exit Function
+Failed:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    PQRecordFailure "OUTPUT_ROLLBACK_FAILED", "出力値の復元を確認できません: " & CStr(snap("Name")), "ROLLBACK", number, source, description, 3, "WORKBOOK"
+End Function
+
+Private Sub PQProtectOutputValues(ByRef values As Variant)
+    Dim r As Long, c As Long
+    For r = 1 To UBound(values, 1)
+        For c = 1 To UBound(values, 2)
+            If VarType(values(r, c)) = vbString Then values(r, c) = FormatCellForSheet(CStr(values(r, c)))
+        Next
+    Next
+End Sub
+
+Private Sub PQAssertNoOutputFormula(ByVal area As Range)
+    Dim flag As Variant
+    flag = area.HasFormula
+    If IsNull(flag) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "出力値が数式へ変換されました。"
+    If CBool(flag) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "出力値が数式へ変換されました。"
+End Sub
+
+Private Sub PQSetPlanHeaders(ByRef data As Variant, ByVal result As Object, ByVal count As Long, ByVal isLayout As Boolean)
+    Dim path As String, name As String, pos As Long
+    path = CStr(result("PdfPath")): pos = InStrRev(path, "\")
+    If pos > 0 Then name = Mid$(path, pos + 1) Else name = path
+    data(4, 1) = name
+    If isLayout Then
+        data(2, 1) = "PDF表と文字の読み取り " & MODULE_VERSION
+        data(5, 1) = CStr(result("PageCount")) & "ページ / " & CStr(count) & "ページ領域。行ごとの文字は「PDF文字」に保存しています。"
+        data(6, 1) = "Power Queryの列と空欄をページ別に表示します。元PDFの結合・罫線は再現しません。"
+        data(8, 1) = "読み取り結果"
+    Else
+        data(2, 1) = "PDFの抽出文字 " & MODULE_VERSION
+        data(5, 1) = CStr(result("PageCount")) & "ページ / " & Format$(count, "#,##0") & "行。列配置は「PDFレイアウト」に保存しています。"
+        data(6, 1) = "抽出した行を1行ずつ表示します。列配置は「PDFレイアウト」で確認できます。"
+        data(8, 1) = "文字": data(8, 2) = "ページ": data(8, 3) = "行": data(8, 4) = "状態"
+    End If
+End Sub
+
+Private Sub PQStyleOutput(ByVal ws As Worksheet, ByVal plan As Object, ByVal isLayout As Boolean)
+    Dim last As Long, cols As Long, area As Range, widths As Variant
+    Dim key As Variant, row As Variant, block As Variant, edge As Variant, c As Long, r As Long
+    On Error GoTo Failed
+    If isLayout Then
+        last = CLng(plan("LayoutLast")): cols = CLng(plan("LayoutCols"))
+    Else
+        last = CLng(plan("TextLast")): cols = 4
+    End If
+    Set area = ws.Range("A1").Resize(last, cols)
+    With area
+        .Font.Name = "Yu Gothic UI": .Font.Size = 10: .Font.Bold = False
+        .Font.Color = RGB(32, 44, 64): .Interior.Pattern = xlNone
+        .Borders.LineStyle = xlNone: .HorizontalAlignment = xlLeft
+        .VerticalAlignment = xlTop: .RowHeight = 18: .WrapText = False
+    End With
+    ws.Tab.Color = RGB(52, 70, 99)
+    With ws.Range("A2")
+        .Font.Size = 16: .Font.Bold = True: .Font.Color = RGB(38, 54, 80)
+    End With
+    ws.Rows(2).RowHeight = 32
+    With ws.Range("A3").Resize(1, IIf(isLayout, 8, 4)).Borders(xlEdgeBottom)
+        .LineStyle = xlContinuous: .Weight = xlThin: .Color = RGB(201, 210, 224)
+    End With
+    ws.Range("A6").Font.Color = RGB(89, 103, 122)
+    If isLayout Then
+        widths = plan("Widths")
+        For c = 1 To cols: ws.Columns(c).ColumnWidth = CDbl(widths(c)): Next
+        For Each row In Array(4, 5, 6, 8): ws.Cells(CLng(row), 1).Resize(1, 8).Merge: Next
+        ws.Range("A4:H6").WrapText = True: ws.Range("A4:H6").RowHeight = 34
+        ws.Range("A9").Resize(last - 8, cols).WrapText = True
+        For Each key In plan("MergedRows").Keys
+            ws.Cells(CLng(key), 1).Resize(1, CLng(plan("MergedRows")(key))).Merge
+        Next
+        For Each block In plan("BodyRanges")
+            Set area = ws.Cells(CLng(block(0)), 1).Resize(CLng(block(1)) - CLng(block(0)) + 1, CLng(block(2)))
+            For Each edge In Array(xlEdgeLeft, xlEdgeTop, xlEdgeRight, xlEdgeBottom, xlInsideHorizontal, xlInsideVertical)
+                With area.Borders(CLng(edge))
+                    .LineStyle = xlContinuous: .Weight = xlThin: .Color = RGB(201, 210, 224)
+                End With
+            Next
+        Next
+        ws.Range("A9").Resize(last - 8, cols).Rows.AutoFit
+        For r = 9 To last
+            If ws.Rows(r).RowHeight < 18 Then ws.Rows(r).RowHeight = 18
+        Next
+        For Each key In plan("MergedRows").Keys
+            If ws.Rows(CLng(key)).RowHeight < 24 Then ws.Rows(CLng(key)).RowHeight = 24
+        Next
+        For Each row In plan("PageHeaders")
+            With ws.Cells(CLng(row), 1).Resize(1, cols)
+                .Interior.Color = RGB(234, 239, 246): .Font.Bold = True
+                .VerticalAlignment = xlCenter: .RowHeight = 24
+            End With
+        Next
+    Else
+        ws.Range("B9").Resize(last - 8, 2).NumberFormat = "0"
+        ws.Columns(1).ColumnWidth = 90: ws.Columns(2).ColumnWidth = 9
+        ws.Columns(3).ColumnWidth = 10: ws.Columns(4).ColumnWidth = 14
+        ws.Range("A8:D8").HorizontalAlignment = xlCenter
+    End If
+    With ws.Range("A8").Resize(1, IIf(isLayout, 8, 4))
+        .Interior.Color = RGB(52, 70, 99): .Font.Color = RGB(255, 255, 255)
+        .Font.Bold = True: .RowHeight = 26: .VerticalAlignment = xlCenter
+    End With
+    Exit Sub
+Failed:
+    PQWarn "出力の外観を一部設定できませんでした: " & ws.Name & " / " & Err.Description
+End Sub
+
+Private Sub PQApplyOutputVisibility(ByVal wsText As Worksheet, ByVal wsLayout As Worksheet, ByVal showText As Boolean, ByVal showLayout As Boolean)
+    If showText Then PQSetOutputVisibility wsText, xlSheetVisible
+    If showLayout Then PQSetOutputVisibility wsLayout, xlSheetVisible
+    If Not showText Then PQSetOutputVisibility wsText, xlSheetHidden
+    If Not showLayout Then PQSetOutputVisibility wsLayout, xlSheetHidden
+End Sub
+
+Private Sub PQSetOutputVisibility(ByVal ws As Worksheet, ByVal value As XlSheetVisibility)
+    On Error GoTo Failed
+    ws.Visible = value
+    If ws.Visible <> value Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "結果シートの表示設定を確認できません。"
+    Exit Sub
+Failed:
+    PQWarn "結果シートの表示設定を変更できませんでした: " & ws.Name & " / " & Err.Description
+End Sub
+
+Private Sub PQConfigureOutputView(ByVal ws As Worksheet)
+    Dim view As Window
+    On Error GoTo Failed
+    If ws.Visible <> xlSheetVisible Or ws.Parent.Windows.Count = 0 Then Exit Sub
+    Set view = ws.Parent.Windows(1)
+    If Not view.Visible Then Exit Sub
+    view.Activate: ws.Activate
+    view.FreezePanes = False: view.SplitColumn = 0: view.SplitRow = 8: view.FreezePanes = True
+    view.DisplayGridlines = False: view.Zoom = 90
+    ws.Range("A9").Select
+    Exit Sub
+Failed:
+    PQWarn "出力画面の表示を一部設定できませんでした: " & ws.Name & " / " & Err.Description
+End Sub
+
+Private Function PQFindWorksheet(ByVal wb As Workbook, ByVal name As String) As Worksheet
+    Dim sh As Object
+    For Each sh In wb.Sheets
+        If StrComp(CStr(sh.Name), name, vbTextCompare) = 0 Then
+            If TypeName(sh) <> "Worksheet" Then RaiseReaderError "SHEET_TYPE_CONFLICT", "出力先と同名のワークシート以外のシートがあります: " & name
+            Set PQFindWorksheet = sh
+            Exit Function
+        End If
+    Next
+End Function
+
+
+Private Function PQBuildOutputPlan(ByVal result As Object) As Object
+    Dim raw As Variant, textData As Variant, layoutData As Variant, plan As Object
+    Dim hasText As Object, mergedRows As Object, pageHeaders As Collection
+    Dim bodyRanges As Collection, widths As Variant
+    Dim parts() As String, r As Long, c As Long, n As Long, dataCols As Long
+    Dim page As Long, priorPage As Long, groups As Long, outRow As Long, pageLine As Long
+    Dim groupStart As Long, partCount As Long, s As String, rowText As String, cols As Long, last As Long
+    raw = result("RawRows")
+    If IsEmpty(raw) Then RaiseReaderError "NO_PAGE_DATA", "ページ単位の文字データがないため、シートへ出力できません。"
+    n = UBound(raw, 1): dataCols = UBound(raw, 2) - 1
+    If n < 1 Or n > PQ_OUTPUT_MAX_ROWS - 8 Or dataCols < 1 Or dataCols > PQ_OUTPUT_MAX_COLS Then RaiseReaderError "OUTPUT_LIMIT", "シートへ出力できる行・列の範囲を超えています。"
+    cols = Application.Max(8, dataCols)
+    Set hasText = CreateObject("Scripting.Dictionary")
+    Set mergedRows = CreateObject("Scripting.Dictionary")
+    Set pageHeaders = New Collection: Set bodyRanges = New Collection
+    priorPage = -1
+    For r = 1 To n
+        page = CLng(raw(r, 1))
+        If page <= 0 Then RaiseReaderError "INVALID_RESULT", "ページ番号が正しくありません。"
+        If page <> priorPage Then groups = groups + 1
+        priorPage = page
+        If Not hasText.Exists(CStr(page)) Then hasText.Add CStr(page), False
+        For c = 1 To dataCols
+            If PqHasText(SafeStr(raw(r, c + 1))) Then hasText(CStr(page)) = True
+        Next
+        If (r And &HFF&) = 0 Then PQCheckCancel
+    Next
+    last = 8 + n + groups + (groups - 1) * 2
+    PQCheckOutputSize last, cols
+    PQCheckOutputSize n + 8, 4
+    ReDim textData(1 To n + 8, 1 To 4)
+    ReDim layoutData(1 To last, 1 To cols)
+    ReDim widths(1 To cols)
+    ReDim parts(1 To dataCols)
+    For c = 1 To cols: widths(c) = 12#: Next
+    outRow = 9: priorPage = -1
+    For r = 1 To n
+        page = CLng(raw(r, 1))
+        If page <> priorPage Then
+            If priorPage <> -1 Then
+                bodyRanges.Add Array(groupStart, outRow - 1, dataCols)
+                outRow = outRow + 2
+            End If
+            pageHeaders.Add outRow
+            mergedRows.Add CStr(outRow), cols
+            layoutData(outRow, 1) = "ページ " & CStr(page) & " / 読み取り結果"
+            outRow = outRow + 1: groupStart = outRow: pageLine = 0
+        End If
+        pageLine = pageLine + 1: partCount = 0
+        For c = 1 To dataCols
+            s = SafeStr(raw(r, c + 1))
+            layoutData(outRow, c) = s
+            If PqHasText(s) Then
+                partCount = partCount + 1: parts(partCount) = s
+                widths(c) = Application.Max(CDbl(widths(c)), Application.Min(60#, CDbl(Len(s)) * 1.5 + 2#))
+            End If
+        Next
+        rowText = JoinStringSlice(parts, partCount, COLUMN_JOIN_DELIMITER)
+        ' シート文字数を超えるときは黙って切り捨てず、既存結果を保護して中止します。
+        s = FormatCellForSheet(rowText)
+        textData(r + 8, 1) = rowText: textData(r + 8, 2) = page: textData(r + 8, 3) = pageLine
+        If CBool(hasText(CStr(page))) Then
+            If partCount > 0 Then textData(r + 8, 4) = "取得" Else textData(r + 8, 4) = "空欄"
+        Else
+            textData(r + 8, 4) = "文字なし"
+            If pageLine = 1 Then
+                For c = 1 To cols: layoutData(outRow, c) = Empty: Next
+                layoutData(outRow, 1) = "取得できる文字がありません（画像のみのページなど）。"
+                mergedRows.Add CStr(outRow), cols
+            End If
+        End If
+        priorPage = page: outRow = outRow + 1
+        If (r And &HFF&) = 0 Then PQCheckCancel
+    Next
+    bodyRanges.Add Array(groupStart, outRow - 1, dataCols)
+    PQSetPlanHeaders textData, result, n, False
+    PQSetPlanHeaders layoutData, result, groups, True
+    PQProtectOutputValues textData
+    PQProtectOutputValues layoutData
+    Set plan = CreateObject("Scripting.Dictionary")
+    plan("TextData") = textData: plan("LayoutData") = layoutData
+    plan("TextLast") = n + 8: plan("LayoutLast") = last: plan("LayoutCols") = cols
+    plan("Widths") = widths: plan("PageGroups") = groups
+    Set plan("MergedRows") = mergedRows: Set plan("PageHeaders") = pageHeaders
+    Set plan("BodyRanges") = bodyRanges
+    Set PQBuildOutputPlan = plan
+End Function
+
+Private Sub PQCheckOutputSize(ByVal last As Long, ByVal cols As Long)
+    If last < 9 Or last > PQ_OUTPUT_MAX_ROWS Or cols < 1 Or cols > PQ_OUTPUT_MAX_COLS Then RaiseReaderError "OUTPUT_LIMIT", "シート出力の上限（100,000行・120列）を超えています。"
+    If CDbl(last) * CDbl(cols) > PQ_OUTPUT_MAX_CELLS Then RaiseReaderError "OUTPUT_LIMIT", "シート出力の上限（2,000,000セル）を超えています。"
+End Sub
+
+Private Function PQGetOutputTag(ByVal ws As Worksheet) As String
+    Dim prop As Object, count As Long
+    For Each prop In ws.CustomProperties
+        If StrComp(prop.Name, PQ_OUTPUT_PROPERTY, vbTextCompare) = 0 Then
+            count = count + 1: PQGetOutputTag = CStr(prop.Value)
+        End If
+    Next
+    If count > 1 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "シートの管理情報が重複しています: " & ws.Name
+End Function
+
+Private Sub PQSetOutputTag(ByVal ws As Worksheet, ByVal value As String)
+    Dim prop As Object, found As Boolean
+    For Each prop In ws.CustomProperties
+        If StrComp(prop.Name, PQ_OUTPUT_PROPERTY, vbTextCompare) = 0 Then
+            If found Then RaiseReaderError "OUTPUT_METADATA_ERROR", "シートの管理情報が重複しています。"
+            prop.Value = value: found = True
+        End If
+    Next
+    If Not found Then ws.CustomProperties.Add Name:=PQ_OUTPUT_PROPERTY, Value:=value
+    If StrComp(PQGetOutputTag(ws), value, vbBinaryCompare) <> 0 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "シートの管理情報を確認できません。"
+End Sub
+
+Private Sub PQReadOutputExtent(ByVal ws As Worksheet, ByVal role As String, ByRef last As Long, ByRef cols As Long)
+    Dim value As String, pieces As Variant
+    value = PQGetOutputTag(ws)
+    pieces = Split(value, "|")
+    If UBound(pieces) <> 3 Then RaiseReaderError "SHEET_CONFLICT", "同名のシートが既にあります。このPQ版の専用シートと確認できないため変更しません: " & ws.Name
+    If pieces(0) <> PQ_OUTPUT_TAG Or pieces(1) <> role Then RaiseReaderError "SHEET_CONFLICT", "同名のシートが別の用途に使われています。既存シートを変更せず中止しました: " & ws.Name
+    last = PQOutputUInt(CStr(pieces(2))): cols = PQOutputUInt(CStr(pieces(3)))
+    If last = 8 Then
+        If role = "TEXT" And cols <> 4 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "文字シートの列数を確認できません。"
+        If role = "LAYOUT" And cols < 8 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "レイアウトシートの列数を確認できません。"
+    Else
+        PQCheckOutputSize last, cols
+    End If
+    If role = "TEXT" And cols <> 4 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "文字シートの管理情報を確認できません。"
+    If role = "LAYOUT" And cols < 8 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "レイアウトシートの管理情報を確認できません。"
+    If cols > PQ_OUTPUT_MAX_COLS Then RaiseReaderError "OUTPUT_METADATA_ERROR", "列数の管理情報を確認できません。"
+End Sub
+
+Private Function PQOutputUInt(ByVal value As String) As Long
+    Dim i As Long, ch As Long
+    If Len(value) = 0 Or Len(value) > 6 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "シートの管理数値が正しくありません。"
+    For i = 1 To Len(value)
+        ch = AscW(Mid$(value, i, 1))
+        If ch < 48 Or ch > 57 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "シートの管理数値が正しくありません。"
+    Next
+    PQOutputUInt = CLng(value)
+End Function
+
+Private Function PQOutputErrorCode(ByVal number As Long, ByVal source As String) As String
+    If number = 18 Then
+        PQOutputErrorCode = "CANCELLED"
+    ElseIf Left$(source, Len(MODULE_NAME) + 1) = MODULE_NAME & "." Then
+        PQOutputErrorCode = Mid$(source, Len(MODULE_NAME) + 2)
+    Else
+        PQOutputErrorCode = "SHEET_UPDATE_ERROR"
+    End If
+End Function
+

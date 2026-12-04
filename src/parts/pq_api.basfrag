@@ -1,0 +1,146 @@
+' PDFの文字とページ別レイアウトをThisWorkbookの専用シートへ出力します。
+' pdfPath: PDFの絶対パス（文字列または単一セル）。省略時はファイル選択。
+' showText / showLayout: 表示の有無（Booleanまたは単一セル）。既定はTrue。
+' 非表示のシートも更新します。両方を非表示にするには別の表示シートが必要です。
+' 戻り値: True=成功（警告を含む）、False=取消または失敗。
+' 診断: PDF_GetLastErrorでSeverity、ErrorCode、OutputStateなどを確認します。
+' 出力シートの管理範囲は更新されます。独自データや帳票は別シートに保存してください。
+' 使用例: If PDF_ReadText() Then Debug.Print "OK"
+Public Function PDF_ReadText( _
+    Optional ByVal pdfPath As Variant, _
+    Optional ByVal showText As Variant, _
+    Optional ByVal showLayout As Variant) As Boolean
+
+    Dim result As Object
+    If IsMissing(showText) Then showText = DEFAULT_SHOW_TEXT
+    If IsMissing(showLayout) Then showLayout = DEFAULT_SHOW_LAYOUT
+    Set result = PQRun(pdfPath, IsMissing(pdfPath), True, showText, showLayout, True)
+    If Not result Is Nothing Then PDF_ReadText = CBool(result("Success"))
+End Function
+
+' 出力シートを変更せず、PDFの抽出結果をDictionaryとして返します。
+' pdfPath: PDFの絶対パス（必須）。ファイル選択は行いません。
+' showProgress: 工程表示（既定True）。Falseではステータスバーを操作しません。
+' 戻り値: Object。生成不能時はNothing。Successを確認してからデータを使用します。
+' 主要キー: Success, ErrorCode, ErrorMessage, PdfPath, Text, PageCount。
+' RawRows: Emptyまたは1始まりの2次元配列。第1列はページ番号です。
+' Tables: 2次元配列のCollection。TableInfo: 対応する表のメタデータ。
+' PageCountはPower Queryが返すページ項目数であり、PDFの物理ページ数とは限りません。
+' 使用例: Set result = PDF_ReadTextFromPath("C:\PDF\sample.pdf", False)
+Public Function PDF_ReadTextFromPath( _
+    ByVal pdfPath As String, _
+    Optional ByVal showProgress As Boolean = True) As Object
+
+    Set PDF_ReadTextFromPath = PQRun(pdfPath, False, False, False, False, showProgress)
+End Function
+
+' 直近に受理されたAPI呼出しの診断情報をDictionaryとして返します。
+' 引数: なし。戻り値: Object。生成不能時はNothing。
+' Severity: 0=正常、1=警告付き成功、2=失敗、3=復旧が必要。
+' ErrorCode, ErrorMessage, ErrorStage, NativeErrorNumber, Warningsなどを取得できます。
+' 再試行前にRecoveryRequired、RecoveryScope、OutputStateも確認してください。
+' BUSYで拒否された再入呼出しは進行中の主呼出しの診断を上書きしません。
+' 使用例: Set diagnostic = PDF_GetLastError()
+Public Function PDF_GetLastError() As Object
+    Dim result As Object
+    On Error GoTo Unavailable
+    Set result = CreateObject("Scripting.Dictionary")
+    PQCopyDiagnostics result
+    Set PDF_GetLastError = result
+Unavailable:
+End Function
+
+Private Function PQRun( _
+    ByVal pathArgument As Variant, ByVal choosePath As Boolean, ByVal writeSheets As Boolean, _
+    ByVal textOption As Variant, ByVal layoutOption As Variant, ByVal showProgress As Boolean) As Object
+
+    Dim state As APP_SESSION_STATE, result As Object
+    Dim cleanPath As String, code As String, message As String
+    Dim showText As Boolean, showLayout As Boolean, pathValid As Boolean
+    Dim accepted As Boolean, completed As Boolean, finishing As Boolean
+    Dim number As Long, source As String, description As String
+    On Error GoTo Failed
+    If mBusy Then
+        Set result = CreateEmptyResult("")
+        If VarType(pathArgument) = vbString Then result("PdfPath") = Trim$(CStr(pathArgument))
+        result("ErrorCode") = "BUSY"
+        result("ErrorMessage") = "別のPDFを読み取り中です。"
+        result("Severity") = 2&: result("ErrorStage") = "ENTRY"
+        Set PQRun = result
+        Exit Function
+    End If
+    mBusy = True: accepted = True
+    ClearLastError
+    mCommitState = "UNTOUCHED": mCurrentStage = "VALIDATE"
+    Set result = CreateEmptyResult("")
+    If Len(mRecoveryGlobal) > 0 Then
+        PQRecordFailure "RECOVERY_REQUIRED", mRecoveryGlobal, "ENTRY", 0, "", "", 3, "MODULE_SESSION"
+        GoTo Finish
+    End If
+    If writeSheets And Len(mRecoveryOutput) > 0 Then
+        PQRecordFailure "OUTPUT_RECOVERY_REQUIRED", mRecoveryOutput, "ENTRY", 0, "", "", 3, "WORKBOOK"
+        GoTo Finish
+    End If
+    mReadCloseAttempted = False
+    If IsWorksheetFormulaCall() Then
+        RaiseReaderError "INVALID_CALL", "ワークシートの数式からは実行できません。VBAのマクロから呼び出してください。"
+    End If
+    If writeSheets Then
+        If Not ResolveBooleanOption(textOption, showText) Then
+            RaiseReaderError "INVALID_OPTION", "showTextにはTrueまたはFalseを指定してください。"
+        End If
+        If Not ResolveBooleanOption(layoutOption, showLayout) Then
+            RaiseReaderError "INVALID_OPTION", "showLayoutにはTrueまたはFalseを指定してください。"
+        End If
+        If Not ValidateTargetWorkbookForWrite(ThisWorkbook, showText, showLayout, code, message) Then GoTo Rejected
+    End If
+    If choosePath Then
+        If Not ChoosePdfFileDialog(cleanPath, code, message) Then GoTo Rejected
+    ElseIf Not ResolvePathArgument(pathArgument, cleanPath) Then
+        RaiseReaderError "EMPTY_PATH", "PDFファイルのパスを空でない文字列で指定してください。"
+    End If
+    result("PdfPath") = cleanPath
+    pathValid = ValidatePdfFilePath(cleanPath, code, message)
+    result("PdfPath") = cleanPath
+    If Not pathValid Then GoTo Rejected
+    BeginAppSession state, showProgress
+    PQSetStage "READ_PDF"
+    PQCheckCancel
+    If writeSheets Then
+        ReadPdfCore cleanPath, False, PQ_OUTPUT_MAX_ROWS - (PQ_OUTPUT_FIRST_ROW - 1), _
+            PQ_OUTPUT_MAX_COLS, PQ_OUTPUT_MAX_CELLS, result
+    Else
+        ReadPdfCore cleanPath, True, MAX_PQ_ROWS, MAX_PQ_COLUMNS, CDbl(MAX_PQ_CELLS), result
+    End If
+    If mSeverity >= 2 Or Not CBool(result("Success")) Then GoTo Finish
+    PQCheckCancel
+    If writeSheets Then
+        PQSetStage "WRITE_OUTPUT"
+        WriteResultToWorkbook ThisWorkbook, result, showText, showLayout
+    End If
+    completed = True
+    GoTo Finish
+Rejected:
+    PQRecordFailure code, message, mCurrentStage, 0, "", ""
+Finish:
+    finishing = True: mInFinish = True
+    EndAppSession state
+ReturnResult:
+    Set result = PQFinalizeResult(result, completed)
+    mInFinish = False: mBusy = False
+    Set PQRun = result
+    Exit Function
+Failed:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    If Not accepted Then
+        Set PQRun = Nothing
+        Exit Function
+    End If
+    ResolveRuntimeError number, description, source, "UNEXPECTED_ERROR", code, message
+    If finishing Then
+        PQRecordFailure code, message, "CLEANUP", number, source, description, 3, "MODULE_SESSION"
+        Resume ReturnResult
+    End If
+    PQRecordFailure code, message, mCurrentStage, number, source, description
+    Resume Finish
+End Function

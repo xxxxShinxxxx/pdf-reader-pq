@@ -1,0 +1,97 @@
+Attribute VB_Name = "modPdfReaderPQ"
+Option Explicit
+
+' SPDX-License-Identifier: MIT
+' MIT License
+'
+' Copyright (c) 2026 Shin
+'
+' Permission is hereby granted, free of charge, to any person obtaining a copy
+' of this software and associated documentation files (the "Software"), to deal
+' in the Software without restriction, including without limitation the rights
+' to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+' copies of the Software, and to permit persons to whom the Software is
+' furnished to do so, subject to the following conditions:
+'
+' The above copyright notice and this permission notice shall be included in all
+' copies or substantial portions of the Software.
+'
+' THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+' IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+' FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+' AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+' LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+' OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+' SOFTWARE.
+
+
+' Public APIs retain their names, parameters and existing data keys.
+' Generated output ranges are dedicated to this library. Custom formatting,
+' comments and formulas inside those ranges are not preserved.
+' Synchronous Power Query does not guarantee immediate Esc cancellation.
+
+Private Const MODULE_NAME As String = "modPdfReaderPQ"
+Private Const MODULE_VERSION As String = "1.00"
+Private Const DEFAULT_SHOW_TEXT As Boolean = True
+Private Const DEFAULT_SHOW_LAYOUT As Boolean = True
+Private Const SHEET_NAME_TEXT As String = "PDF文字"
+Private Const SHEET_NAME_LAYOUT As String = "PDFレイアウト"
+Private Const COLUMN_JOIN_DELIMITER As String = " "
+Private Const TEMP_QUERY_NAME As String = "__TempPdfQueryReader__"
+Private Const PQ_CELL_PREFIX As String = "|"
+' Include the transfer prefix without reaching the observed truncation boundary.
+Private Const EXCEL_MAX_CELL_CHARS As Long = 32765
+Private Const MAX_PQ_ROWS As Long = 100000
+Private Const MAX_PQ_COLUMNS As Long = 256
+Private Const MAX_PQ_CELLS As Long = 2000000
+Private Const MAX_PQ_TEXT_CHARS As Long = 16000000
+Private Const READER_ERROR As Long = vbObjectError + 7100
+
+Private Type APP_SESSION_STATE
+    hasEvents As Boolean
+    prevEvents As Boolean
+    hasAlerts As Boolean
+    prevAlerts As Boolean
+    hasCancel As Boolean
+    prevCancel As Long
+    hasScreen As Boolean
+    prevScreen As Boolean
+    hasStatus As Boolean
+    prevStatus As Variant
+    hasDisplayStatus As Boolean
+    prevDisplayStatus As Boolean
+    prevWorkbook As Workbook
+    prevSheet As Object
+End Type
+
+Private mBusy As Boolean
+Private mSessionActive As Boolean
+Private mCritical As Boolean
+Private mInFinish As Boolean
+Private mStatusWritable As Boolean
+Private mStatusStage As String
+Private mCurrentStage As String
+Private mCommitState As String
+Private mLastErrorCode As String
+Private mLastErrorMessage As String
+Private mSeverity As Long
+Private mErrorStage As String
+Private mNativeNumber As Long
+Private mNativeSource As String
+Private mNativeDescription As String
+Private mWarnings As String
+Private mRecoveryScope As String
+Private mRecoveryGlobal As String
+Private mRecoveryOutput As String
+Private mReadBook As Workbook
+Private mReadCloseAttempted As Boolean
+
+' @@OUTPUT_DECLARATIONS@@
+' @@PUBLIC_API@@
+' @@EXECUTION_PROCEDURES@@
+' @@ERROR_PROCEDURES@@
+' @@QUERY_PROCEDURES@@
+' @@PATH_PROCEDURES@@
+' @@UTILITY_PROCEDURES@@
+' @@DATA_PROCEDURES@@
+' @@OUTPUT_PROCEDURES@@

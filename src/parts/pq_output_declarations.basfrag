@@ -1,0 +1,6 @@
+Private Const PQ_OUTPUT_PROPERTY As String = "PdfReaderPQOutput"
+Private Const PQ_OUTPUT_TAG As String = "PQP1"
+Private Const PQ_OUTPUT_FIRST_ROW As Long = 9
+Private Const PQ_OUTPUT_MAX_ROWS As Long = 100000
+Private Const PQ_OUTPUT_MAX_COLS As Long = 120
+Private Const PQ_OUTPUT_MAX_CELLS As Double = 2000000#

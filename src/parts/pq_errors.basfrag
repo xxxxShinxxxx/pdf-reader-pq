@@ -1,0 +1,122 @@
+Private Sub ClearLastError()
+    mLastErrorCode = "": mLastErrorMessage = "": mSeverity = 0
+    mErrorStage = "": mNativeNumber = 0: mNativeSource = "": mNativeDescription = ""
+    mWarnings = "": mRecoveryScope = ""
+End Sub
+
+Private Sub PQRecordFailure( _
+    ByVal code As String, ByVal message As String, ByVal stage As String, _
+    ByVal nativeNumber As Long, ByVal nativeSource As String, ByVal nativeDescription As String, _
+    Optional ByVal severity As Long = 2, Optional ByVal scope As String = "")
+
+    If Len(mLastErrorCode) = 0 Then
+        mLastErrorCode = code: mLastErrorMessage = message: mErrorStage = stage
+        mNativeNumber = nativeNumber: mNativeSource = nativeSource: mNativeDescription = nativeDescription
+    ElseIf InStr(1, mLastErrorMessage, message, vbBinaryCompare) = 0 Then
+        AppendDetail mLastErrorMessage, "[" & code & "] " & message
+    End If
+    If severity > mSeverity Then mSeverity = severity
+    If scope = "MODULE_SESSION" Then
+        mRecoveryScope = scope
+        If Len(mRecoveryGlobal) = 0 Then
+            mRecoveryGlobal = message & vbCrLf & "Excelの設定と残っている一時ブックを確認し、復旧後にこのブックを開き直してください。"
+        ElseIf InStr(1, mRecoveryGlobal, message, vbBinaryCompare) = 0 Then
+            AppendDetail mRecoveryGlobal, "[" & stage & "] " & message
+        End If
+        If InStr(mLastErrorMessage, "Excelの設定と残っている一時ブックを確認し、復旧後にこのブックを開き直してください。") = 0 Then
+            AppendDetail mLastErrorMessage, "Excelの設定と残っている一時ブックを確認し、復旧後にこのブックを開き直してください。"
+        End If
+    ElseIf scope = "WORKBOOK" Then
+        If mRecoveryScope <> "MODULE_SESSION" Then mRecoveryScope = scope
+        If Len(mRecoveryOutput) = 0 Then mRecoveryOutput = message
+    End If
+End Sub
+
+Private Sub PQWarn(ByVal message As String)
+    AppendDetail mWarnings, message
+    If mSeverity = 0 Then mSeverity = 1
+End Sub
+
+Private Sub PQBlockOutput(ByVal recoveryMessage As String)
+    mRecoveryOutput = recoveryMessage
+    PQRecordFailure "OUTPUT_RECOVERY_REQUIRED", recoveryMessage, "ROLLBACK", 0, "", "", 3, "WORKBOOK"
+End Sub
+
+Private Sub PQCopyDiagnostics(ByVal result As Object)
+    result("ErrorCode") = mLastErrorCode: result("ErrorMessage") = mLastErrorMessage
+    result("Severity") = mSeverity: result("ErrorStage") = mErrorStage
+    result("NativeErrorNumber") = mNativeNumber: result("NativeErrorSource") = mNativeSource
+    result("NativeErrorDescription") = mNativeDescription: result("Warnings") = mWarnings
+    result("RecoveryRequired") = (mSeverity = 3): result("RecoveryScope") = mRecoveryScope
+    If Len(mCommitState) = 0 Then result("OutputState") = "UNTOUCHED" Else result("OutputState") = mCommitState
+End Sub
+
+Private Function CreateEmptyResult(ByVal pdfPath As String) As Object
+    Dim result As Object
+    Set result = CreateObject("Scripting.Dictionary")
+    result("Success") = False: result("ErrorCode") = "": result("ErrorMessage") = ""
+    result("PdfPath") = pdfPath: result("Text") = "": result("PageCount") = 0&
+    result("RawRows") = Empty
+    Set result("Tables") = New Collection: Set result("TableInfo") = New Collection
+    result("Severity") = 0&: result("ErrorStage") = ""
+    result("NativeErrorNumber") = 0&: result("NativeErrorSource") = "": result("NativeErrorDescription") = ""
+    result("Warnings") = "": result("RecoveryRequired") = False
+    result("RecoveryScope") = "": result("OutputState") = "UNTOUCHED"
+    Set CreateEmptyResult = result
+End Function
+
+Private Sub FailResult(ByRef result As Object, ByVal errCode As String, ByVal errMsg As String)
+    PQRecordFailure errCode, errMsg, mCurrentStage, 0, "", ""
+    result("Success") = False: result("ErrorCode") = errCode: result("ErrorMessage") = errMsg
+    result("Text") = "": result("PageCount") = 0&: result("RawRows") = Empty
+    Set result("Tables") = New Collection: Set result("TableInfo") = New Collection
+End Sub
+
+Private Function PQFinalizeResult(ByVal result As Object, ByVal completed As Boolean) As Object
+    Dim number As Long, source As String, description As String
+    On Error GoTo Unavailable
+    If Not completed And mSeverity < 2 Then
+        PQRecordFailure "UNEXPECTED_ERROR", "読取り結果を取得できませんでした。", mCurrentStage, 0, "", ""
+    End If
+    If result Is Nothing Then Exit Function
+    result("Success") = (completed And mSeverity < 2)
+    If Not CBool(result("Success")) Then
+        result("Text") = "": result("PageCount") = 0&: result("RawRows") = Empty
+        Set result("Tables") = New Collection: Set result("TableInfo") = New Collection
+    End If
+    PQCopyDiagnostics result
+    Set PQFinalizeResult = result
+    Exit Function
+Unavailable:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    PQRecordFailure "UNEXPECTED_ERROR", "返却用のデータを作成できませんでした。", "RETURN_RESULT", number, source, description
+End Function
+
+Private Sub RaiseReaderError(ByVal code As String, ByVal message As String)
+    Err.Raise READER_ERROR, MODULE_NAME & "." & code, message
+End Sub
+
+Private Sub ResolveRuntimeError(ByVal number As Long, ByVal description As String, ByVal source As String, _
+    ByVal fallbackCode As String, ByRef outCode As String, ByRef outMsg As String)
+    If number = 18 Then
+        outCode = "CANCELLED": outMsg = "PDFの読み取りを中止しました。"
+    ElseIf number = READER_ERROR And Left$(source, Len(MODULE_NAME) + 1) = MODULE_NAME & "." Then
+        outCode = Mid$(source, Len(MODULE_NAME) + 2): outMsg = description
+    Else
+        outCode = fallbackCode
+        outMsg = "処理中にエラーが発生しました (" & CStr(number) & "): " & description
+    End If
+End Sub
+
+Private Sub AppendDetail(ByRef target As String, ByVal value As String)
+    If Len(target) > 0 Then target = target & vbCrLf
+    target = target & value
+End Sub
+
+Private Function FormatCellForSheet(ByVal s As String) As String
+    If Len(s) = 0 Then Exit Function
+    If Len(s) > EXCEL_MAX_CELL_CHARS Then
+        RaiseReaderError "CELL_TEXT_TOO_LONG", "シートへ書く文字列がセル上限を超えています。文字は切り捨てません。"
+    End If
+    FormatCellForSheet = "'" & s
+End Function

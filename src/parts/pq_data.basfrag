@@ -1,0 +1,396 @@
+' ==============================================================================
+' Power Query 内部転送形式：Kind / Id / Name / 元の列数 / Column1...
+' 空ページは1行保持し、セル長・抽出サイズ超過は切り捨てずに拒否する。
+' ==============================================================================
+Private Function BuildPdfMCode( _
+    ByVal pdfPath As String, _
+    ByVal useImpl13 As Boolean, _
+    ByVal includeTables As Boolean, _
+    ByVal maxRows As Long, ByVal maxCols As Long, ByVal maxCells As Double) As String
+
+    Dim escapedPath As String
+    Dim pdfCall As String
+    Dim filterStep As String
+    Dim m As String
+
+    escapedPath = Replace$(pdfPath, "#(", "#(#)(")
+    escapedPath = Replace$(escapedPath, """", """""")
+    If useImpl13 Then
+        pdfCall = "Pdf.Tables(File.Contents(""" & escapedPath & """), [Implementation=""1.3""])"
+    Else
+        pdfCall = "Pdf.Tables(File.Contents(""" & escapedPath & """))"
+    End If
+    If includeTables Then
+        filterStep = "Table.SelectRows(RawCols, each [Kind] = ""Page"" or [Kind] = ""Table"")"
+    Else
+        filterStep = "Table.SelectRows(RawCols, each [Kind] = ""Page"")"
+    End If
+
+    m = "let" & vbCrLf
+    m = m & "    Source = " & pdfCall & "," & vbCrLf
+    m = m & "    RawCols = Table.SelectColumns(Source, {""Id"", ""Name"", ""Kind"", ""Data""}, MissingField.UseNull)," & vbCrLf
+    m = m & "    SelectedRows = " & filterStep & "," & vbCrLf
+    m = m & "    MaxRows = " & CStr(maxRows) & "," & vbCrLf
+    m = m & "    MaxColumns = " & CStr(maxCols) & "," & vbCrLf
+    m = m & "    MaxCells = " & Trim$(Str$(maxCells)) & "," & vbCrLf
+    m = m & "    MaxTextUnits = " & CStr(MAX_PQ_TEXT_CHARS) & "," & vbCrLf
+    m = m & "    MaxCellUnits = " & CStr(EXCEL_MAX_CELL_CHARS) & "," & vbCrLf
+    m = m & "    Reject = (code as text, detail as text) => error Error.Record(code, ""PDFPQ:"" & code & "": "" & detail, null)," & vbCrLf
+    m = m & "    CellText = (v as any) as text => try (if v = null then """" else Text.From(v)) otherwise Reject(""INVALID_PQ_DATA"", ""PDF cell contains an unreadable value"")," & vbCrLf
+    m = m & "    UnitLength = (s as text) as number => Binary.Length(Text.ToBinary(s, TextEncoding.Unicode, false)) / 2," & vbCrLf
+    m = m & "    Normalize = (item as record) as record =>" & vbCrLf
+    m = m & "        let" & vbCrLf
+    m = m & "            kind = Text.From(item[Kind])," & vbCrLf
+    m = m & "            originalId = try CellText(item[Id]) otherwise Reject(""INVALID_PQ_DATA"", ""PDF item Id contains an unreadable value"")," & vbCrLf
+    m = m & "            itemName = try CellText(item[Name]) otherwise Reject(""INVALID_PQ_DATA"", ""PDF item Name contains an unreadable value"")," & vbCrLf
+    m = m & "            itemId = if originalId <> """" then originalId else if itemName <> """" then itemName else Reject(""INVALID_PQ_SCHEMA"", ""Missing PDF item identity"")," & vbCrLf
+    m = m & "            sourceTable = if (try Value.Is(item[Data], type table) otherwise false) then item[Data] else Reject(""INVALID_PQ_SCHEMA"", ""PDF Data is not a table"")," & vbCrLf
+    m = m & "            width = Table.ColumnCount(sourceTable)," & vbCrLf
+    m = m & "            count = Table.RowCount(sourceTable)," & vbCrLf
+    m = m & "            outputCount = if count = 0 then 1 else count," & vbCrLf
+    m = m & "            rows = List.Buffer(List.Transform(Table.ToRows(sourceTable), (row) => List.Buffer(List.Transform(List.Positions(row), (i) => try CellText(row{i}) otherwise Reject(""INVALID_PQ_DATA"", ""PDF cell contains an unreadable value"")))))," & vbCrLf
+    m = m & "            tooLong = UnitLength(itemId) > MaxCellUnits or UnitLength(itemName) > MaxCellUnits or" & vbCrLf
+    m = m & "                List.AnyTrue(List.Transform(rows, (row) => List.AnyTrue(List.Transform(row, (s) => UnitLength(s) > MaxCellUnits))))," & vbCrLf
+    m = m & "            textUnits = (UnitLength(itemId) + UnitLength(itemName)) * outputCount +" & vbCrLf
+    m = m & "                List.Sum({0} & List.Transform(rows, (row) => List.Sum({0} & List.Transform(row, UnitLength))))" & vbCrLf
+    m = m & "        in" & vbCrLf
+    m = m & "            [Kind = kind, Id = itemId, Name = itemName, Width = width, OutputCount = outputCount, Rows = rows, TooLong = tooLong, TextUnits = textUnits]," & vbCrLf
+    m = m & "    Items = List.Buffer(List.Transform(Table.ToRecords(SelectedRows), Normalize))," & vbCrLf
+    m = m & "    MaxWidth = if List.IsEmpty(Items) then 0 else List.Max(List.Transform(Items, each [Width]))," & vbCrLf
+    m = m & "    OutputCount = if List.IsEmpty(Items) then 0 else List.Sum(List.Transform(Items, each [OutputCount]))," & vbCrLf
+    m = m & "    ShapeChecked = if MaxWidth > MaxColumns or OutputCount > MaxRows or OutputCount * (MaxWidth + 4) > MaxCells then" & vbCrLf
+    m = m & "        Reject(""PDF_TOO_LARGE"", ""PDF extraction exceeds the configured row, column or cell limit"") else Items," & vbCrLf
+    m = m & "    TextChecked = if List.AnyTrue(List.Transform(ShapeChecked, each [TooLong])) then" & vbCrLf
+    m = m & "        Reject(""CELL_TEXT_TOO_LONG"", ""A PDF cell exceeds the Excel transfer limit; no text was truncated"") else ShapeChecked," & vbCrLf
+    m = m & "    TextUnits = List.Sum({0} & List.Transform(TextChecked, each [TextUnits]))," & vbCrLf
+    m = m & "    SizeChecked = if TextUnits > MaxTextUnits then Reject(""PDF_TOO_LARGE"", ""PDF extraction exceeds the configured text limit"") else TextChecked," & vbCrLf
+    m = m & "    DataNames = if MaxWidth = 0 then {} else List.Transform({1..MaxWidth}, each ""Column"" & Number.ToText(_, ""0"", ""en-US""))," & vbCrLf
+    m = m & "    ColumnNames = {""__PQ_Kind"", ""__PQ_Id"", ""__PQ_Name"", ""__PQ_Width""} & DataNames," & vbCrLf
+    m = m & "    Prefix = (s as text) as text => if s = """" then """" else ""|"" & s," & vbCrLf
+    m = m & "    OutputRows = List.Combine(List.Transform(SizeChecked, (item) =>" & vbCrLf
+    m = m & "        let" & vbCrLf
+    m = m & "            rows = if List.IsEmpty(item[Rows]) then {List.Repeat({""""}, item[Width])} else item[Rows]" & vbCrLf
+    m = m & "        in" & vbCrLf
+    m = m & "            List.Transform(rows, (row) =>" & vbCrLf
+    m = m & "                {item[Kind], Prefix(item[Id]), Prefix(item[Name]), item[Width]} &" & vbCrLf
+    m = m & "                List.Transform(row, Prefix) & List.Repeat({""""}, MaxWidth - item[Width]))))," & vbCrLf
+    m = m & "    Output = #table(ColumnNames, OutputRows)," & vbCrLf
+    m = m & "    TypePairs = {{""__PQ_Kind"", type text}, {""__PQ_Id"", type text}, {""__PQ_Name"", type text}, {""__PQ_Width"", Int64.Type}} & List.Transform(DataNames, each {_, type text})," & vbCrLf
+    m = m & "    Typed = Table.TransformColumnTypes(Output, TypePairs)" & vbCrLf
+    m = m & "in" & vbCrLf
+    m = m & "    Typed" & vbCrLf
+
+    BuildPdfMCode = m
+End Function
+
+' ==============================================================================
+' 検証済みの転送配列を組み立て、完成した結果だけを呼び出し元へ渡す。
+' Tables は従来どおり2次元配列の Collection。TableInfo は同順の補助情報。
+' RawRows の先頭列はページ番号。空ページ・表の末尾の空列も保持する。
+' ==============================================================================
+Private Sub ParsePowerQueryData( _
+    ByRef rawPqData As Variant, ByRef result As Object, _
+    ByVal maxRows As Long, ByVal maxCols As Long, ByVal maxCells As Double)
+    Dim totalRows As Long
+    Dim totalCols As Long
+    Dim dataColCount As Long
+    Dim r As Long
+    Dim c As Long
+    Dim rowIdx As Long
+    Dim outRow As Long
+    Dim itemWidth As Long
+    Dim maxPageWidth As Long
+    Dim kindStr As String
+    Dim idStr As String
+    Dim nameStr As String
+    Dim cellText As String
+    Dim textUnits As Double
+    Dim pageNo As Long
+    Dim pageIds As Object
+    Dim usedPageNos As Object
+    Dim nextUnusedPageNo As Long
+    Dim pageWidths As Object
+    Dim pageNames As Object
+    Dim pageRows() As Long
+    Dim pageRowCount As Long
+    Dim tableGroups As Object
+    Dim tableWidths As Object
+    Dim tableNames As Object
+    Dim tableHasText As Object
+    Dim tableOrder As Collection
+    Dim tableRows As Collection
+    Dim tablesCol As Collection
+    Dim tableInfoCol As Collection
+    Dim tableMeta As Object
+    Dim tableId As Variant
+    Dim itemRow As Variant
+    Dim tableData As Variant
+    Dim rawRows As Variant
+    Dim textLines() As String
+    Dim lineParts() As String
+    Dim lineCount As Long
+    Dim partCount As Long
+    Dim previousPageId As String
+    Dim parsedText As String
+    Dim anyPageText As Boolean
+
+    If IsEmpty(rawPqData) Then
+        FailResult result, "NO_TEXT_EXTRACTED", "PDFから文字や表を抽出できませんでした（画像PDFまたは空のPDFの可能性があります）。"
+        Exit Sub
+    End If
+    If Not PqGetDataBounds(rawPqData, totalRows, totalCols) Then
+        RaiseReaderError "INVALID_PQ_SCHEMA", "Power Queryの転送結果が2次元配列ではありません。"
+    End If
+    If totalRows < 1 Or totalCols < 4 Then
+        RaiseReaderError "INVALID_PQ_SCHEMA", "Power Queryの転送列が不足しています。"
+    End If
+    dataColCount = totalCols - 4
+    If totalRows > maxRows Or dataColCount > maxCols Or _
+       CDbl(totalRows) * CDbl(totalCols) > maxCells Then
+        RaiseReaderError "PDF_TOO_LARGE", "PDFの抽出結果が行数・列数・セル数の上限を超えています。"
+    End If
+
+    Set pageIds = CreateObject("Scripting.Dictionary")
+    Set usedPageNos = CreateObject("Scripting.Dictionary")
+    nextUnusedPageNo = 1
+    Set pageWidths = CreateObject("Scripting.Dictionary")
+    Set pageNames = CreateObject("Scripting.Dictionary")
+    Set tableGroups = CreateObject("Scripting.Dictionary")
+    Set tableWidths = CreateObject("Scripting.Dictionary")
+    Set tableNames = CreateObject("Scripting.Dictionary")
+    Set tableHasText = CreateObject("Scripting.Dictionary")
+    Set tableOrder = New Collection
+    Set tablesCol = New Collection
+    Set tableInfoCol = New Collection
+    ReDim pageRows(1 To totalRows)
+
+    ' 先に全行を検証する。セルエラー・型変換・欠けた列を空文字へ置き換えない。
+    For r = 1 To totalRows
+        If (r And &HFF&) = 0 Then PQCheckCancel
+        If VarType(rawPqData(r, 1)) <> vbString Then
+            RaiseReaderError "INVALID_PQ_SCHEMA", "PDF項目の種類が文字列ではありません。"
+        End If
+        kindStr = CStr(rawPqData(r, 1))
+        If kindStr <> "Page" And kindStr <> "Table" Then
+            RaiseReaderError "INVALID_PQ_SCHEMA", "PDF項目の種類がPage/Tableと一致しません。"
+        End If
+        idStr = PqReadCell(rawPqData(r, 2))
+        nameStr = PqReadCell(rawPqData(r, 3))
+        If Len(idStr) = 0 Then
+            RaiseReaderError "INVALID_PQ_SCHEMA", "PDF項目の識別子が空です。"
+        End If
+        itemWidth = PqReadWidth(rawPqData(r, 4), dataColCount)
+        textUnits = textUnits + Len(idStr) + Len(nameStr)
+
+        If kindStr = "Page" Then
+            If pageIds.Exists(idStr) Then
+                If CLng(pageWidths(idStr)) <> itemWidth Or CStr(pageNames(idStr)) <> nameStr Then
+                    RaiseReaderError "INVALID_PQ_SCHEMA", "同じページの識別子に異なる列数または名前が含まれています。"
+                End If
+            Else
+                pageNo = ParsePageNumber(idStr, pageIds.Count + 1)
+                If pageNo < 1 Or usedPageNos.Exists(CStr(pageNo)) Then
+                    pageNo = nextUnusedPageNo
+                End If
+                usedPageNos.Add CStr(pageNo), True
+                Do While usedPageNos.Exists(CStr(nextUnusedPageNo))
+                    nextUnusedPageNo = nextUnusedPageNo + 1
+                Loop
+                pageIds.Add idStr, pageNo
+                pageWidths.Add idStr, itemWidth
+                pageNames.Add idStr, nameStr
+            End If
+            If itemWidth > maxPageWidth Then maxPageWidth = itemWidth
+            pageRowCount = pageRowCount + 1
+            pageRows(pageRowCount) = r
+        Else
+            If tableGroups.Exists(idStr) Then
+                If CLng(tableWidths(idStr)) <> itemWidth Or CStr(tableNames(idStr)) <> nameStr Then
+                    RaiseReaderError "INVALID_PQ_SCHEMA", "同じ表の識別子に異なる列数または名前が含まれています。"
+                End If
+            Else
+                Set tableRows = New Collection
+                tableGroups.Add idStr, tableRows
+                tableWidths.Add idStr, itemWidth
+                tableNames.Add idStr, nameStr
+                tableHasText.Add idStr, False
+                tableOrder.Add idStr
+            End If
+            tableGroups(idStr).Add r
+        End If
+
+        For c = 1 To dataColCount
+            cellText = PqReadCell(rawPqData(r, 4 + c))
+            If c > itemWidth And Len(cellText) > 0 Then
+                RaiseReaderError "INVALID_PQ_SCHEMA", "宣言された列数の外側にPDFデータが含まれています。"
+            End If
+            textUnits = textUnits + Len(cellText)
+            If PqHasText(cellText) Then
+                If kindStr = "Page" Then
+                    anyPageText = True
+                Else
+                    tableHasText(idStr) = True
+                End If
+            End If
+        Next c
+        If textUnits > CDbl(MAX_PQ_TEXT_CHARS) Then
+            RaiseReaderError "PDF_TOO_LARGE", "PDFの抽出文字数が上限を超えています。"
+        End If
+    Next r
+
+    ' 各表の元列数で配列を作る。末尾が空欄の列を勝手に削らない。
+    For Each tableId In tableOrder
+        PQCheckCancel
+        idStr = CStr(tableId)
+        If CBool(tableHasText(idStr)) Then
+            Set tableRows = tableGroups(idStr)
+            itemWidth = CLng(tableWidths(idStr))
+            If itemWidth < 1 Then
+                RaiseReaderError "INVALID_PQ_SCHEMA", "列のない表に文字が含まれています。"
+            End If
+            ReDim tableData(1 To tableRows.Count, 1 To itemWidth)
+            outRow = 0
+            For Each itemRow In tableRows
+                outRow = outRow + 1
+                If (outRow And &HFF&) = 0 Then PQCheckCancel
+                rowIdx = CLng(itemRow)
+                For c = 1 To itemWidth
+                    tableData(outRow, c) = PqReadCell(rawPqData(rowIdx, 4 + c))
+                Next c
+            Next itemRow
+            tablesCol.Add tableData
+            Set tableMeta = CreateObject("Scripting.Dictionary")
+            tableMeta("Id") = idStr
+            tableMeta("Name") = CStr(tableNames(idStr))
+            tableMeta("RowCount") = tableRows.Count
+            tableMeta("ColumnCount") = itemWidth
+            tableInfoCol.Add tableMeta
+        End If
+    Next tableId
+
+    If pageRowCount > 0 Then
+        ReDim rawRows(1 To pageRowCount, 1 To (1 + maxPageWidth))
+        ReDim textLines(1 To pageRowCount * 2)
+        If maxPageWidth > 0 Then ReDim lineParts(1 To maxPageWidth)
+        For outRow = 1 To pageRowCount
+            If (outRow And &HFF&) = 0 Then PQCheckCancel
+            rowIdx = pageRows(outRow)
+            idStr = PqReadCell(rawPqData(rowIdx, 2))
+            rawRows(outRow, 1) = CLng(pageIds(idStr))
+            If outRow > 1 And idStr <> previousPageId Then
+                lineCount = lineCount + 1
+                textLines(lineCount) = ""
+            End If
+            previousPageId = idStr
+            partCount = 0
+            For c = 1 To maxPageWidth
+                cellText = PqReadCell(rawPqData(rowIdx, 4 + c))
+                rawRows(outRow, 1 + c) = cellText
+                If PqHasText(cellText) Then
+                    partCount = partCount + 1
+                    lineParts(partCount) = cellText
+                End If
+            Next c
+            If partCount > 0 Then
+                lineCount = lineCount + 1
+                textLines(lineCount) = JoinStringSlice(lineParts, partCount, COLUMN_JOIN_DELIMITER)
+            End If
+        Next outRow
+        If lineCount > 0 Then
+            ReDim Preserve textLines(1 To lineCount)
+            parsedText = Join(textLines, vbCrLf)
+        End If
+    End If
+
+    If Not anyPageText And tablesCol.Count = 0 Then
+        FailResult result, "NO_TEXT_EXTRACTED", "PDFから文字や表を抽出できませんでした（画像PDFまたは空のPDFの可能性があります）。"
+        Exit Sub
+    End If
+
+    ' ここまで成功した場合だけ結果を公開する。
+    Set result("Tables") = tablesCol
+    Set result("TableInfo") = tableInfoCol
+    result("RawRows") = rawRows
+    result("Text") = parsedText
+    result("PageCount") = pageIds.Count
+    result("Success") = True
+    result("ErrorCode") = ""
+    result("ErrorMessage") = ""
+End Sub
+
+Private Function PqGetDataBounds(ByRef data As Variant, ByRef rowCount As Long, ByRef colCount As Long) As Boolean
+    Dim extraBound As Long
+    Dim errNum As Long
+    On Error GoTo Invalid
+    If Not IsArray(data) Then Exit Function
+    If LBound(data, 1) <> 1 Or LBound(data, 2) <> 1 Then Exit Function
+    rowCount = UBound(data, 1)
+    colCount = UBound(data, 2)
+    On Error Resume Next
+    Err.Clear
+    extraBound = UBound(data, 3)
+    errNum = Err.Number
+    Err.Clear
+    On Error GoTo 0
+    If errNum = 18 Then Err.Raise 18
+    PqGetDataBounds = (errNum = 9)
+    Exit Function
+Invalid:
+    errNum = Err.Number
+    If errNum = 18 Then Err.Raise 18
+    PqGetDataBounds = False
+End Function
+
+Private Function PqReadWidth(ByVal value As Variant, ByVal dataColCount As Long) As Long
+    Dim numericWidth As Double
+    If IsError(value) Or IsNull(value) Or IsEmpty(value) Then
+        RaiseReaderError "INVALID_PQ_SCHEMA", "PDF項目の列数が欠けています。"
+    End If
+    If IsObject(value) Or IsArray(value) Then
+        RaiseReaderError "INVALID_PQ_SCHEMA", "PDF項目の列数が数値ではありません。"
+    End If
+    If VarType(value) = vbBoolean Or Not IsNumeric(value) Then
+        RaiseReaderError "INVALID_PQ_SCHEMA", "PDF項目の列数が数値ではありません。"
+    End If
+    numericWidth = CDbl(value)
+    If numericWidth < 0# Or numericWidth > CDbl(dataColCount) Or numericWidth <> Fix(numericWidth) Then
+        RaiseReaderError "INVALID_PQ_SCHEMA", "PDF項目の列数が転送列と一致しません。"
+    End If
+    PqReadWidth = CLng(numericWidth)
+End Function
+
+Private Function PqReadCell(ByVal value As Variant) As String
+    Dim s As String
+    If IsError(value) Then
+        RaiseReaderError "INVALID_PQ_DATA", "Power Queryの転送セルにエラーが含まれています。"
+    End If
+    If IsNull(value) Or IsEmpty(value) Then Exit Function
+    If VarType(value) <> vbString Then
+        RaiseReaderError "INVALID_PQ_DATA", "PDF文字列がExcelで別の型へ変換されています。"
+    End If
+    s = CStr(value)
+    If Len(s) = 0 Then Exit Function
+    If Left$(s, 1) <> PQ_CELL_PREFIX Then
+        RaiseReaderError "INVALID_PQ_DATA", "PDF文字列の保護用プレフィックスがありません。"
+    End If
+    s = Mid$(s, 2)
+    If Len(s) > EXCEL_MAX_CELL_CHARS Then
+        RaiseReaderError "CELL_TEXT_TOO_LONG", "PDFのセル文字数が転送上限を超えています。文字は切り捨てません。"
+    End If
+    PqReadCell = s
+End Function
+
+Private Function PqHasText(ByVal s As String) As Boolean
+    Dim i As Long
+    Dim charCode As Long
+    For i = 1 To Len(s)
+        charCode = AscW(Mid$(s, i, 1))
+        Select Case charCode
+            Case 9, 10, 11, 12, 13, 32, 160, 12288
+                ' 空白だけの行や表を読み取り成功にしない。
+            Case Else
+                PqHasText = True
+                Exit Function
+        End Select
+    Next i
+End Function

@@ -1,0 +1,27 @@
+# Review/editable source is UTF-8 or ASCII; import BAS encodings are preserved below.
+*.bas text eol=lf
+*.basfrag text eol=lf
+*.m text eol=lf
+*.py text eol=lf
+*.ps1 -text
+*.vbs text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.txt text eol=lf
+
+*.pdf binary
+*.png binary
+*.xlsm binary
+*.zip binary
+
+# Preserve the CP932/CRLF import artifact byte-for-byte on every checkout.
+# This specific rule follows the general *.bas rule above.
+/import_cp932/*.bas -text -diff
+
+# Match the ASCII diagnostic import file used for the recorded sample tests.
+/tests/vba_invoice_tests.bas -text
+
+# Preserve ASCII/CRLF English import bytes.
+/import_ascii/*.bas -text -diff
+
+/LICENSE text eol=lf

@@ -1,0 +1,232 @@
+' Query execution owns one temporary workbook and attempts to close it once.
+Private Sub ReadPdfCore( _
+    ByVal cleanPath As String, ByVal includeTables As Boolean, _
+    ByVal maxRows As Long, ByVal maxCols As Long, ByVal maxCells As Double, _
+    ByRef result As Object)
+
+    Dim rawData As Variant
+    Dim number As Long, source As String, description As String
+    Dim code As String, message As String
+    If Not ExecutePdfPowerQuery(cleanPath, includeTables, maxRows, maxCols, maxCells, rawData) Then Exit Sub
+    If mSeverity >= 2 Then Exit Sub
+    On Error GoTo Failed
+    PQSetStage "PARSE_DATA"
+    PQCheckCancel
+    ParsePowerQueryData rawData, result, maxRows, maxCols, maxCells
+    Exit Sub
+Failed:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    ResolveRuntimeError number, description, source, "INVALID_RESULT", code, message
+    PQRecordFailure code, message, "PARSE_DATA", number, source, description
+End Sub
+
+Private Function ExecutePdfPowerQuery( _
+    ByVal pdfPath As String, ByVal includeTables As Boolean, _
+    ByVal maxRows As Long, ByVal maxCols As Long, ByVal maxCells As Double, _
+    ByRef outData As Variant) As Boolean
+
+    Dim wsTemp As Worksheet, lo As ListObject
+    Dim useImpl13 As Boolean, refreshOK As Boolean
+    Dim attempt As Long, rowCount As Long, colCount As Long
+    Dim number As Long, source As String, description As String
+    Dim code As String, message As String, stage As String
+
+    outData = Empty
+    mReadCloseAttempted = False
+    On Error GoTo Failed
+    stage = "PQ_CREATE_TEMP"
+    PQSetStage "READ_PDF"
+    PQCheckCancel
+    Set mReadBook = Application.Workbooks.Add(xlWBATWorksheet)
+
+    ' Optional settings affect only this owned workbook.
+    On Error Resume Next
+    Err.Clear
+    mReadBook.Queries.FastCombine = True
+    number = Err.Number: source = Err.Source: description = Err.Description
+    Err.Clear
+    On Error GoTo Failed
+    If number = 18 Then Err.Raise number, source, description
+    If number <> 0 Then PQWarn "一時ブックのPower Query設定を変更できませんでした (" & CStr(number) & "): " & source & ": " & description
+
+    On Error Resume Next
+    Err.Clear
+    mReadBook.Windows(1).Visible = False
+    number = Err.Number: source = Err.Source: description = Err.Description
+    Err.Clear
+    On Error GoTo Failed
+    If number = 18 Then Err.Raise number, source, description
+    If number <> 0 Then PQWarn "一時ブックを非表示にできませんでした (" & CStr(number) & "): " & source & ": " & description
+
+    Set wsTemp = mReadBook.Worksheets(1)
+    useImpl13 = True
+    For attempt = 1 To 2
+        stage = "PQ_CREATE_QUERY"
+        If attempt > 1 Then CleanupTempQueryArtifacts mReadBook, wsTemp, lo
+        mReadBook.Queries.Add Name:=TEMP_QUERY_NAME, Formula:=BuildPdfMCode(pdfPath, useImpl13, includeTables, maxRows, maxCols, maxCells)
+        Set lo = wsTemp.ListObjects.Add( _
+            SourceType:=0, _
+            Source:="OLEDB;Provider=Microsoft.Mashup.OleDb.1;Data Source=$Workbook$;Location=" & TEMP_QUERY_NAME & ";Extended Properties=""""", _
+            Destination:=wsTemp.Range("A1"))
+        With lo.QueryTable
+            .CommandType = xlCmdSql
+            .CommandText = Array("SELECT * FROM [" & TEMP_QUERY_NAME & "]")
+            .RowNumbers = False
+            .FillAdjacentFormulas = False
+            .PreserveFormatting = True
+            .RefreshOnFileOpen = False
+            .BackgroundQuery = False
+            .RefreshStyle = xlOverwriteCells
+            .SavePassword = False
+            .SaveData = True
+            .AdjustColumnWidth = False
+            .RefreshPeriod = 0
+            .PreserveColumnInfo = True
+        End With
+        stage = "PQ_REFRESH"
+        PQCheckCancel
+        refreshOK = False
+        On Error Resume Next
+        Err.Clear
+        refreshOK = lo.QueryTable.Refresh(BackgroundQuery:=False)
+        number = Err.Number: source = Err.Source: description = Err.Description
+        Err.Clear
+        On Error GoTo Failed
+        If number = 18 Then Err.Raise number, source, description
+        If number = 0 Then
+            If Not refreshOK Then
+                PQRecordFailure "CANCELLED", "Power Queryの読取りが取り消されました。", stage, 0, "", ""
+                GoTo Cleanup
+            End If
+            Exit For
+        End If
+        If attempt = 1 And useImpl13 And IsImpl13UnsupportedError(description) Then
+            PQWarn "Power Queryの互換方式で再読取りします (" & CStr(number) & "): " & source & ": " & description
+            useImpl13 = False
+        Else
+            ClassifyPowerQueryError number, description, code, message
+            PQRecordFailure code, message, stage, number, source, description
+            GoTo Cleanup
+        End If
+    Next attempt
+
+    stage = "PQ_VALIDATE_TRANSFER"
+    If lo.QueryTable.FetchedRowOverflow Then RaiseReaderError "PDF_TOO_LARGE", "Power Queryの出力がワークシートの行上限を超えました。"
+    rowCount = lo.ListRows.Count
+    colCount = lo.ListColumns.Count
+    If colCount < 4 Then RaiseReaderError "INVALID_PQ_SCHEMA", "Power Queryの出力列が不足しています。"
+    If rowCount > maxRows Or colCount > maxCols + 4 Or CDbl(rowCount) * CDbl(colCount) > maxCells Then
+        RaiseReaderError "PDF_TOO_LARGE", "Power Queryの出力が転送上限を超えました。"
+    End If
+    If rowCount > 0 Then
+        If lo.DataBodyRange Is Nothing Then RaiseReaderError "INVALID_PQ_SCHEMA", "Power Queryのデータ範囲がありません。"
+        outData = RangeTo2DArray(lo.DataBodyRange)
+    End If
+    ExecutePdfPowerQuery = True
+
+Cleanup:
+    ' Cleanup continues even when cancellation protection itself fails.
+    On Error Resume Next
+    Err.Clear
+    PQBeginCritical
+    number = Err.Number: source = Err.Source: description = Err.Description
+    Err.Clear
+    On Error GoTo 0
+    If number <> 0 Then
+        PQRecordFailure "CLEANUP_FAILED", "終了処理の取消保護を設定できませんでした。", "PQ_CLEANUP", number, source, description, 3, "MODULE_SESSION"
+        ExecutePdfPowerQuery = False
+    End If
+    Set lo = Nothing
+    Set wsTemp = Nothing
+    mReadCloseAttempted = True
+    If Not PQCloseOwnedWorkbook(mReadBook, "読取り用の一時ブック") Then ExecutePdfPowerQuery = False
+    PQEndCritical
+    If Not ExecutePdfPowerQuery Then outData = Empty
+    Exit Function
+
+Failed:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    If number = READER_ERROR Or number = 18 Then
+        ResolveRuntimeError number, description, source, "PQ_REFRESH_ERROR", code, message
+    Else
+        ClassifyPowerQueryError number, description, code, message
+    End If
+    PQRecordFailure code, message, stage, number, source, description
+    ExecutePdfPowerQuery = False
+    Resume Cleanup
+End Function
+
+Private Sub CleanupTempQueryArtifacts(ByVal wbTemp As Workbook, ByVal wsTemp As Worksheet, ByRef lo As ListObject)
+    Dim i As Long
+    If Not lo Is Nothing Then
+        lo.Delete
+        Set lo = Nothing
+    End If
+    For i = wbTemp.Connections.Count To 1 Step -1
+        wbTemp.Connections(i).Delete
+    Next i
+    For i = wbTemp.Queries.Count To 1 Step -1
+        wbTemp.Queries(i).Delete
+    Next i
+    wsTemp.UsedRange.Clear
+End Sub
+
+Private Sub ClassifyPowerQueryError(ByVal errNum As Long, ByVal errDesc As String, ByRef outCode As String, ByRef outMsg As String)
+    Dim low As String
+    Dim candidateCode As Variant
+    low = LCase$(errDesc)
+    For Each candidateCode In Array("CELL_TEXT_TOO_LONG", "PDF_TOO_LARGE", "INVALID_PQ_SCHEMA", "INVALID_PQ_DATA")
+        If InStr(1, errDesc, "PDFPQ:" & CStr(candidateCode), vbTextCompare) > 0 Then
+            outCode = CStr(candidateCode)
+            Select Case CStr(candidateCode)
+                Case "CELL_TEXT_TOO_LONG"
+                    outMsg = "PDFのセル文字数が転送上限を超えています。文字は切り捨てません。"
+                Case "PDF_TOO_LARGE"
+                    outMsg = "PDFの抽出結果が行数・列数・セル数・文字数の上限を超えています。"
+                Case "INVALID_PQ_SCHEMA"
+                    outMsg = "Power Queryの出力形式が想定と異なります。"
+                Case Else
+                    outMsg = "Power Queryの文字データに読取りエラーが含まれています。"
+            End Select
+            outMsg = outMsg & vbCrLf & errDesc
+            Exit Sub
+        End If
+    Next candidateCode
+    If errNum = 18 Then
+        outCode = "CANCELLED"
+        outMsg = "PDFの読み取りを中止しました。"
+    ElseIf InStr(low, "credential") > 0 Or InStr(low, "authentication") > 0 Or _
+           InStr(low, "sign in") > 0 Or InStr(low, "資格情報") > 0 Or _
+           InStr(low, "認証") > 0 Or InStr(low, "サインイン") > 0 Then
+        outCode = "PQ_CREDENTIAL_REQUIRED"
+        outMsg = "Power Queryの資格情報が必要です。一度Excelの［データ］→［データの取得］→［ファイルから］→［PDFから］で同じ場所のPDFを開き、資格情報を設定してください。"
+    ElseIf InStr(low, "formula.firewall") > 0 Or InStr(low, "privacy") > 0 Or InStr(low, "プライバシー") > 0 Then
+        outCode = "PQ_PRIVACY_BLOCKED"
+        outMsg = "Power Queryのプライバシーレベル設定により読取りが制限されています。データソースのプライバシーレベル設定を確認してください。"
+    ElseIf InStr(low, "password") > 0 Or InStr(low, "encrypted") > 0 Or InStr(low, "パスワード") > 0 Then
+        outCode = "PDF_ENCRYPTED"
+        outMsg = "パスワード保護されたPDFは読み込めません。"
+    ElseIf (InStr(low, "pdf.tables") > 0) And _
+           (InStr(low, "wasn't recognized") > 0 Or InStr(low, "not recognized") > 0 Or _
+            InStr(low, "認識されません") > 0 Or InStr(low, "認識できません") > 0) Then
+        outCode = "PQ_UNSUPPORTED"
+        outMsg = "お使いのExcelはPower QueryのPDF読取り（Pdf.Tables）に対応していません。"
+    ElseIf InStr(low, "access to the path") > 0 Or InStr(low, "access is denied") > 0 Or InStr(low, "アクセスが拒否") > 0 Then
+        outCode = "ACCESS_DENIED"
+        outMsg = "PDFまたは読取りに必要な場所へアクセスできません。"
+    Else
+        outCode = "PQ_REFRESH_ERROR"
+        outMsg = "Power QueryでPDFを読み取れませんでした。"
+    End If
+    outMsg = outMsg & " (" & CStr(errNum) & "): " & errDesc
+End Sub
+
+Private Function IsImpl13UnsupportedError(ByVal errDesc As String) As Boolean
+    Dim low As String
+    low = LCase$(errDesc)
+    If InStr(low, "implementation") = 0 Then Exit Function
+    IsImpl13UnsupportedError = (InStr(low, "not supported") > 0 Or InStr(low, "unsupported") > 0 Or _
+        InStr(low, "not valid") > 0 Or InStr(low, "not a valid") > 0 Or _
+        InStr(low, "invalid option") > 0 Or InStr(low, "valid options are") > 0 Or _
+        InStr(low, "サポートされ") > 0 Or InStr(low, "有効なオプション") > 0 Or InStr(low, "無効なオプション") > 0)
+End Function
