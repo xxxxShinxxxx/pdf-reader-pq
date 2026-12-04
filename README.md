@@ -1,101 +1,95 @@
 # PDF Reader PQ
 
-Extract text and tables from PDFs in Excel VBA using Power Query. Import a single BAS module and integrate PDF extraction into your own macros.
+Extract text and tables from PDFs in Excel VBA using Power Query. Import a single BAS module and use PDF extraction in your own macros.
 
 [日本語](README.ja.md) · [API Reference](docs/API.md) · [Examples](examples/README.md)
 
-Version 1.00. See [Compatibility](docs/COMPATIBILITY.md) for tested Excel builds and the scope of verification.
-
 ## Features
 
-- Single BAS module
-- No additional VBA references, external PDF software, or web APIs
-- Extract text, page data, tables, and metadata
-- Optional worksheet output with managed ranges and value rollback
-- Shared error handling with severity and recovery information
-- English and Japanese editions generated from common logic
-
-## Output examples
-
-These images show the current module reading the synthetic `tests/fixtures/normal.pdf`. They were rendered from Excel's standard PDF export.
-
-![Text output](docs/images/text-output.en.png)
-
-[Page layout output](docs/images/layout-output.en.png) · [Tables(1) displayed by an example caller](docs/images/table-output.en.png)
+- Extract text, page rows, and tables from PDFs
+- Write results to worksheets or return data directly to VBA
+- No external PDF software, additional VBA references, or web API required
+- Return error information to the calling macro
+- Designed for 32-bit and 64-bit Excel on Windows, with English and Japanese editions
 
 ## Installation
 
 1. Open the [English BAS](import_ascii/modPdfReaderPQ.bas) or [Japanese BAS](import_cp932/modPdfReaderPQ.bas) and select **Download raw file**.
-2. Press **Alt + F11** in Excel.
-3. Select File > Import File and import the module.
-4. Save your workbook as `.xlsm`.
+2. Open the VBA editor in Excel with Alt + F11.
+3. Select File > Import File and import the downloaded BAS.
+4. Save your workbook as an Excel Macro-Enabled Workbook (`.xlsm`).
 
-Import only one language edition per VBA project. The Japanese BAS is CP932 for Japanese Windows/VBE. Build tools and development test runners are not needed for installation. For an existing installation, follow the [migration guide](docs/MIGRATION.en.md).
+The English edition uses ASCII; the Japanese edition uses CP932 for Japanese Windows/VBE. Import only one edition into each VBA project.
 
-## Usage
+## Examples
 
-### Select a PDF and display the results
+### 1. Select a PDF and write the results to worksheets
+
+Add the following code to a separate standard module and run it.
 
 ```vb
 Sub ReadPDF()
-    Dim diagnostic As Object
-    If modPdfReaderPQ.PDF_ReadText() Then Exit Sub
-
-    Set diagnostic = modPdfReaderPQ.PDF_GetLastError()
-    If diagnostic Is Nothing Then
-        Debug.Print "Diagnostic information could not be created."
-        Exit Sub
-    End If
-    Debug.Print diagnostic("Severity"), diagnostic("ErrorCode"), diagnostic("ErrorMessage")
+    Debug.Print PDF_ReadText()
 End Sub
 ```
 
-Output goes to `ThisWorkbook`, which contains the module. Generated sheets are dedicated output areas: headings and managed cells are refreshed on each read. Keep custom reports and annotations on separate sheets. No run button is generated, and failures are returned to the caller without an API error MsgBox.
+Select a PDF in the file picker. The results appear on the `PDF Text` and `PDF Layout` worksheets. You can also pass a file path directly.
 
-### Extract data for your own macros
+![PDF Text worksheet example](docs/images/text-output.en.png)
+
+[Layout output](docs/images/layout-output.en.png) · [Table output](docs/images/table-output.en.png)
+
+Output goes to `ThisWorkbook`, which contains the imported module. The managed output areas are refreshed on every read, so keep custom reports and formulas on separate worksheets. If the function returns `False`, use `PDF_GetLastError` to retrieve diagnostic information.
+
+### 2. Extract PDF data for your own macros
+
+Save the [sample PDF](examples/fixtures/invoice_valid.pdf) in the same local folder as your saved Excel workbook.
 
 ```vb
 Sub ExtractPDF()
     Dim result As Object
+    Dim tables As Collection
+    Dim firstTable As Variant
 
-    Set result = modPdfReaderPQ.PDF_ReadTextFromPath( _
+    Set result = PDF_ReadTextFromPath( _
         ThisWorkbook.Path & "\invoice_valid.pdf", False)
 
-    If result Is Nothing Then
-        Debug.Print "The result object could not be created."
+    If result Is Nothing Then Exit Sub
+    If Not result("Success") Then
+        Debug.Print result("ErrorCode"), result("ErrorMessage")
         Exit Sub
     End If
-    If result("Success") Then
-        Debug.Print result("Text")
-        Debug.Print result("Tables").Count
-        If Len(CStr(result("Warnings"))) > 0 Then Debug.Print result("Warnings")
-    Else
-        Debug.Print result("Severity"), result("ErrorCode"), result("ErrorMessage")
+
+    Debug.Print result("Text")
+    Set tables = result("Tables")
+
+    If tables.Count > 0 Then
+        firstTable = tables(1)
+        Debug.Print firstTable(1, 1)
     End If
 End Sub
 ```
 
-Save the [sample PDF](examples/fixtures/invoice_valid.pdf) in the same local folder as your saved workbook. Press Ctrl+G in the VBE to view the results. The data API does not update output sheets. Its `False` progress argument leaves both `StatusBar` and `DisplayStatusBar` untouched.
+Open the Immediate window in the VBA editor (Ctrl + G) to see the results. The data API does not create or update output worksheets. See the [invoice example](examples/README.md) for a practical integration.
 
 ## API
 
-| Function | Description |
+| Function | Purpose |
 |---|---|
-| `PDF_ReadText` | Select a PDF or use a supplied path and populate output sheets |
-| `PDF_ReadTextFromPath` | Retrieve text, tables, and metadata |
-| `PDF_GetLastError` | Retrieve diagnostics, severity, and recovery information |
+| `PDF_ReadText` | Select a PDF or supply its path and write the results to worksheets |
+| `PDF_ReadTextFromPath` | Return text, page rows, tables, and metadata in a Dictionary |
+| `PDF_GetLastError` | Retrieve diagnostics for the most recent accepted call |
 
-Each public function also includes inline help in its BAS module. See the [API Reference](docs/API.md) and [Errors and recovery](docs/ERRORS.en.md). A failed call can leave committed output when critical cleanup fails; inspect `OutputState` and `RecoveryScope` before retrying.
+The data API returns `Text` (text), `RawRows` (page rows), `Tables` (a Collection of 2D arrays), and `TableInfo` (table metadata), among other keys. See the [API Reference](docs/API.md) for parameters and return values.
 
 ## Requirements and limitations
 
-- Desktop Excel for Windows with a working Power Query PDF connector and Mashup OLE DB provider; VBA macros must be permitted.
-- The original Japanese and English baseline passed 104 acceptance checks each in Japanese Excel 2024 on Windows, on both 32-bit build 16.0.20625.20142 and 64-bit build 16.0.20625.20174. Both editions completed four consecutive worksheet reads of the two regression PDFs on 64-bit Excel. The final BAS files also passed all 104 checks each on the same 64-bit build after inline API documentation was added. The reported 32-bit build 16.0.17932.20360 remains unverified.
-- Stage messages only; no status animation. Immediate Esc cancellation during synchronous Power Query execution is not guaranteed.
-- No OCR or password-protected PDF support. Extraction quality and table structure depend on the PDF and Power Query; no exact geometry reconstruction.
-- Configured size limits do not guarantee available memory, particularly in 32-bit Excel.
+- Desktop Excel for Windows with a working Power Query PDF connector and Mashup OLE DB provider is required. Tested on 32-bit and 64-bit Excel 2024.
+- Image-only scanned PDFs (OCR) and password-protected PDFs are not supported.
+- Extraction depends on Power Query and the PDF structure. Exact visual layout and reading order are not guaranteed.
+- Large PDFs may require substantial time and memory.
 
-[Compatibility and verification scope](docs/COMPATIBILITY.md) · [Changelog](CHANGELOG.md)
+[Compatibility and limits](docs/COMPATIBILITY.md) · [Errors and recovery](docs/ERRORS.en.md) · [Changelog](CHANGELOG.md)
 
 ## License
 

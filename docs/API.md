@@ -4,7 +4,7 @@
 
 PDF Reader PQ is a VBA library that uses Power Query `Pdf.Tables` in Windows Excel. It is distributed as one standard BAS module and requires no additional VBA references. Import either the Japanese edition or the English edition into a VBA project, not both.
 
-This document describes the rebuilt implementation's API contract. See the [validation record](VALIDATION.md) for results tied to particular language editions, Office architectures, and the environment in which the reported failure occurred. This API description does not establish completion of those tests.
+See [Compatibility](COMPATIBILITY.md) for supported environments and limitations.
 
 ## 1. Write to worksheets
 
@@ -155,7 +155,7 @@ It normally describes the most recent accepted API call. A reentrant call reject
 
 ## Display and generated areas
 
-The status bar changes only when the processing stage changes. There is no animation, elapsed-time display, or percentage progress.
+The status bar reports the current processing stage.
 
 - PDF Reader PQ: Reading the PDF
 - PDF Reader PQ: Parsing the data
