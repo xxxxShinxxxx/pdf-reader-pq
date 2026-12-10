@@ -9,7 +9,8 @@ let
     MaxCellUnits = __MAX_CELL_UNITS__,
     Reject = (code as text, detail as text) => error Error.Record(code, "PDFPQ:" & code & ": " & detail, null),
     CellText = (v as any) as text => try (if v = null then "" else Text.From(v)) otherwise Reject("INVALID_PQ_DATA", "PDF cell contains an unreadable value"),
-    UnitLength = (s as text) as number => Binary.Length(Text.ToBinary(s, TextEncoding.Unicode, false)) / 2,
+    UnitLength = if (try Text.Length(Character.FromNumber(128512)) otherwise 0) = 2 then Text.Length
+        else ((s as text) as number => Binary.Length(Text.ToBinary(s, TextEncoding.Unicode, false)) / 2),
     Normalize = (item as record) as record =>
         let
             kind = Text.From(item[Kind]),
@@ -17,14 +18,20 @@ let
             itemName = try CellText(item[Name]) otherwise Reject("INVALID_PQ_DATA", "PDF item Name contains an unreadable value"),
             itemId = if originalId <> "" then originalId else if itemName <> "" then itemName else Reject("INVALID_PQ_SCHEMA", "Missing PDF item identity"),
             sourceTable = if (try Value.Is(item[Data], type table) otherwise false) then item[Data] else Reject("INVALID_PQ_SCHEMA", "PDF Data is not a table"),
-            width = Table.ColumnCount(sourceTable),
-            count = Table.RowCount(sourceTable),
+            width = Int64.From(Table.ColumnCount(sourceTable)),
+            rawRows = List.Buffer(List.FirstN(Table.ToRows(sourceTable), MaxRows + 1)),
+            count = List.Count(rawRows),
             outputCount = if count = 0 then 1 else count,
-            rows = List.Buffer(List.Transform(Table.ToRows(sourceTable), (row) => List.Buffer(List.Transform(List.Positions(row), (i) => try CellText(row{i}) otherwise Reject("INVALID_PQ_DATA", "PDF cell contains an unreadable value"))))),
-            tooLong = UnitLength(itemId) > MaxCellUnits or UnitLength(itemName) > MaxCellUnits or
-                List.AnyTrue(List.Transform(rows, (row) => List.AnyTrue(List.Transform(row, (s) => UnitLength(s) > MaxCellUnits)))),
-            textUnits = (UnitLength(itemId) + UnitLength(itemName)) * outputCount +
-                List.Sum({0} & List.Transform(rows, (row) => List.Sum({0} & List.Transform(row, UnitLength))))
+            colIdx = if width = 0 then {} else List.Buffer({0 .. width - 1}),
+            rows = List.Buffer(List.Transform(rawRows, (row) => List.Buffer(List.Transform(colIdx, (i) => try CellText(row{i}) otherwise Reject("INVALID_PQ_DATA", "PDF cell contains an unreadable value"))))),
+            hasCells = width > 0 and count > 0,
+            rowLens = if hasCells then List.Buffer(List.Transform(rows, (row) => List.Buffer(List.Transform(row, UnitLength)))) else {},
+            idLen = UnitLength(itemId),
+            nameLen = UnitLength(itemName),
+            maxCellLen = if hasCells then List.Max(List.Transform(rowLens, List.Max)) else 0,
+            tooLong = idLen > MaxCellUnits or nameLen > MaxCellUnits or maxCellLen > MaxCellUnits,
+            textUnits = (idLen + nameLen) * outputCount +
+                (if hasCells then List.Sum(List.Transform(rowLens, List.Sum)) else 0)
         in
             [Kind = kind, Id = itemId, Name = itemName, Width = width, OutputCount = outputCount, Rows = rows, TooLong = tooLong, TextUnits = textUnits],
     Items = List.Buffer(List.Transform(Table.ToRecords(SelectedRows), Normalize)),
@@ -41,13 +48,13 @@ let
     Prefix = (s as text) as text => if s = "" then "" else "|" & s,
     OutputRows = List.Combine(List.Transform(SizeChecked, (item) =>
         let
-            rows = if List.IsEmpty(item[Rows]) then {List.Repeat({""}, item[Width])} else item[Rows]
+            rows = if List.IsEmpty(item[Rows]) then {List.Repeat({""}, item[Width])} else item[Rows],
+            head = {item[Kind], Prefix(item[Id]), Prefix(item[Name]), item[Width]},
+            pad = List.Repeat({""}, MaxWidth - item[Width])
         in
-            List.Transform(rows, (row) =>
-                {item[Kind], Prefix(item[Id]), Prefix(item[Name]), item[Width]} &
-                List.Transform(row, Prefix) & List.Repeat({""}, MaxWidth - item[Width])))),
-    Output = #table(ColumnNames, OutputRows),
+            List.Transform(rows, (row) => head & List.Transform(row, Prefix) & pad))),
     TypePairs = {{"__PQ_Kind", type text}, {"__PQ_Id", type text}, {"__PQ_Name", type text}, {"__PQ_Width", Int64.Type}} & List.Transform(DataNames, each {_, type text}),
-    Typed = Table.TransformColumnTypes(Output, TypePairs)
+    EmptyTyped = Table.TransformColumnTypes(#table(ColumnNames, {}), TypePairs),
+    Typed = #table(Value.Type(EmptyTyped), OutputRows)
 in
     Typed

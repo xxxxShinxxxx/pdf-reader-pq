@@ -1,0 +1,32 @@
+' Output owns the A1-based rectangle recorded by the PQP1 tag, including headings.
+' Snapshots keep prior values, number formats, merges, dimensions and ownership. Formulas are backed up as values.
+Private Function ValidateTargetWorkbookForWrite( _
+    ByVal wb As Workbook, ByVal showText As Boolean, ByVal showLayout As Boolean, _
+    ByRef outCode As String, ByRef outMsg As String) As Boolean
+
+    Dim ws As Worksheet, name As Variant, role As String, last As Long, cols As Long
+    Dim number As Long, source As String, description As String
+    On Error GoTo Failed
+    outCode = "": outMsg = ""
+    If Not wb Is ThisWorkbook Then RaiseReaderError "INVALID_WORKBOOK", "出力先はこのライブラリを取り込んだブックに限ります。"
+    If wb.IsAddin Then RaiseReaderError "INVALID_WORKBOOK", "通常のマクロ有効ブックに取り込んで実行してください。"
+    If wb.MultiUserEditing Then RaiseReaderError "INVALID_WORKBOOK", "共有ブックの変更履歴が有効な状態では実行できません。"
+    If wb.ProtectStructure Then RaiseReaderError "WORKBOOK_PROTECTED", "ブックの構成が保護されています。保護を解除してから再実行してください。"
+    For Each name In Array(SHEET_NAME_TEXT, SHEET_NAME_LAYOUT)
+        Set ws = PQFindWorksheet(wb, CStr(name))
+        If Not ws Is Nothing Then
+            If CStr(name) = SHEET_NAME_TEXT Then role = "TEXT" Else role = "LAYOUT"
+            PQReadOutputExtent ws, role, last, cols
+            If ws.ProtectContents Or ws.ProtectDrawingObjects Or ws.ProtectScenarios Then RaiseReaderError "SHEET_PROTECTED", "出力先シートの保護を解除してください: " & ws.Name
+        End If
+    Next
+    If Not showText And Not showLayout Then
+        If Not HasOtherVisibleSheet(wb) Then RaiseReaderError "NO_VISIBLE_SHEET", "両方の結果を隠すには、このブックに別の表示シートが1枚必要です。"
+    End If
+    ValidateTargetWorkbookForWrite = True
+    Exit Function
+Failed:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    outCode = PQOutputErrorCode(number, source): outMsg = description
+    PQRecordFailure outCode, outMsg, "OUTPUT_PREFLIGHT", number, source, description
+End Function

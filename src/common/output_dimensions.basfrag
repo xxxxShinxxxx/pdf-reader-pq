@@ -1,0 +1,250 @@
+Private Function PQNoHiddenRows(ByVal ws As Worksheet, ByVal firstRow As Long, ByVal lastRow As Long) As Boolean
+    Dim visible As Range, rowCount As Long
+    On Error GoTo Ambiguous
+    If lastRow < firstRow Then PQNoHiddenRows = True: Exit Function
+    If firstRow = lastRow Then PQNoHiddenRows = Not ws.Rows(firstRow).Hidden: Exit Function
+    rowCount = lastRow - firstRow + 1
+    ' A hidden column A or an indeterminate selection falls back to individual rows.
+    Set visible = ws.Cells(firstRow, 1).Resize(rowCount, 1).SpecialCells(xlCellTypeVisible)
+    If Not visible Is Nothing Then PQNoHiddenRows = (visible.CountLarge = rowCount)
+    Exit Function
+Ambiguous:
+    If Err.Number = 18 Then Err.Raise Err.Number, Err.Source, Err.Description
+End Function
+
+Private Function PQUniformRowHeight(ByVal rowRange As Range, ByRef height As Double) As Boolean
+    Dim value As Variant, standard As Variant
+    On Error GoTo Ambiguous
+    ' RowHeight alone may report the first row of a mixed-height range.
+    value = rowRange.RowHeight
+    If IsNull(value) Or IsEmpty(value) Then Exit Function
+    standard = rowRange.UseStandardHeight
+    If VarType(standard) <> vbBoolean Then Exit Function
+    height = CDbl(value)
+    PQUniformRowHeight = True
+    Exit Function
+Ambiguous:
+    If Err.Number = 18 Then Err.Raise Err.Number, Err.Source, Err.Description
+End Function
+
+Private Sub PQApplyRowHeights(ByVal target As Worksheet, ByVal firstRow As Long, ByVal lastRow As Long, _
+                              ByVal stage As Worksheet, ByVal fixedHeight As Double)
+    Dim r As Long, runStart As Long, height As Double, runHeight As Double
+    Dim allVisible As Boolean, uniform As Boolean
+    If lastRow < firstRow Then Exit Sub
+    allVisible = PQNoHiddenRows(target, firstRow, lastRow)
+    If stage Is Nothing Then
+        uniform = True: height = fixedHeight
+    Else
+        uniform = PQUniformRowHeight(stage.Rows(firstRow).Resize(lastRow - firstRow + 1), height)
+    End If
+    If allVisible And uniform Then
+        target.Rows(firstRow).Resize(lastRow - firstRow + 1).RowHeight = height
+        Exit Sub
+    End If
+    For r = firstRow To lastRow + 1
+        If r > lastRow Then
+            height = -1#
+        Else
+            height = fixedHeight
+            If Not allVisible Then
+                If target.Rows(r).Hidden Then height = -1#
+            End If
+            If height >= 0# Then
+                If Not stage Is Nothing Then height = CDbl(stage.Rows(r).RowHeight)
+            End If
+        End If
+        If runStart > 0 Then
+            If height <> runHeight Then
+                target.Rows(runStart).Resize(r - runStart).RowHeight = runHeight
+                runStart = 0
+            End If
+        End If
+        If height >= 0# And runStart = 0 Then runStart = r: runHeight = height
+        If ((r - firstRow) And &HFFF&) = 0 Then PQCheckCancel
+    Next
+End Sub
+
+Private Sub PQAutoFitVisibleRows(ByVal area As Range)
+    Dim ws As Worksheet, n As Long, r As Long, runStart As Long, visible As Boolean
+    Set ws = area.Worksheet: n = area.Rows.Count
+    If PQNoHiddenRows(ws, area.Row, area.Row + n - 1) Then
+        area.Rows.AutoFit
+        Exit Sub
+    End If
+    For r = 1 To n + 1
+        visible = False
+        If r <= n Then visible = Not ws.Rows(area.Row + r - 1).Hidden
+        If visible Then
+            If runStart = 0 Then runStart = r
+        ElseIf runStart > 0 Then
+            area.Rows(runStart).Resize(r - runStart).Rows.AutoFit
+            runStart = 0
+        End If
+        If (r And &HFFF&) = 0 Then PQCheckCancel
+    Next
+End Sub
+
+Private Sub PQSetMinimumHeight(ByVal ws As Worksheet, ByVal firstRow As Long, ByVal lastRow As Long, ByVal minimum As Double)
+    Dim r As Long, runStart As Long, height As Double, allVisible As Boolean, raiseRow As Boolean
+    Dim first As Long, last As Long, rows As Range, uniform As Boolean
+    If lastRow < firstRow Then Exit Sub
+    allVisible = PQNoHiddenRows(ws, firstRow, lastRow)
+    If allVisible Then
+        Set rows = ws.Rows(firstRow).Resize(lastRow - firstRow + 1)
+        If PQUniformRowHeight(rows, height) Then
+            If height < minimum Then rows.RowHeight = minimum
+            Exit Sub
+        End If
+    End If
+    For first = firstRow To lastRow Step 64
+        last = first + 63
+        If last > lastRow Then last = lastRow
+        uniform = False
+        If allVisible Then
+            Set rows = ws.Rows(first).Resize(last - first + 1)
+            uniform = PQUniformRowHeight(rows, height)
+        End If
+        If uniform Then
+            If height < minimum Then rows.RowHeight = minimum
+        Else
+            For r = first To last + 1
+                raiseRow = False
+                If r <= last Then
+                    If ws.Rows(r).RowHeight < minimum Then
+                        raiseRow = True
+                        If Not allVisible Then raiseRow = Not ws.Rows(r).Hidden
+                    End If
+                End If
+                If raiseRow Then
+                    If runStart = 0 Then runStart = r
+                ElseIf runStart > 0 Then
+                    ws.Rows(runStart).Resize(r - runStart).RowHeight = minimum
+                    runStart = 0
+                End If
+            Next r
+        End If
+        If ((first - firstRow) And &HFFF&) = 0 Then PQCheckCancel
+    Next first
+End Sub
+
+Private Function PQCaptureRowHeights(ByVal ws As Worksheet, ByVal firstRow As Long, ByVal lastRow As Long) As Variant
+    Dim heights() As Double, r As Long, first As Long, last As Long, height As Double
+    Dim allVisible As Boolean, uniform As Boolean
+    ReDim heights(firstRow To lastRow)
+    allVisible = PQNoHiddenRows(ws, firstRow, lastRow)
+    For first = firstRow To lastRow Step 64
+        last = first + 63
+        If last > lastRow Then last = lastRow
+        uniform = False
+        If allVisible Then uniform = PQUniformRowHeight(ws.Rows(first).Resize(last - first + 1), height)
+        For r = first To last
+            If uniform Then
+                heights(r) = height
+            ElseIf allVisible Then
+                heights(r) = ws.Rows(r).RowHeight
+            ElseIf ws.Rows(r).Hidden Then
+                heights(r) = -1#
+            Else
+                heights(r) = ws.Rows(r).RowHeight
+            End If
+        Next r
+        If ((first - firstRow) And &HFFF&) = 0 Then PQCheckCancel
+    Next first
+    PQCaptureRowHeights = heights
+End Function
+
+Private Sub PQCaptureDimensions(ByVal ws As Worksheet, ByVal snap As Object)
+    Dim last As Long, cols As Long, c As Long, height As Double, widths() As Double
+    last = CLng(snap("NewLast")): cols = CLng(snap("NewCols"))
+    If CLng(snap("OldLast")) > last Then last = CLng(snap("OldLast"))
+    If CLng(snap("OldCols")) > cols Then cols = CLng(snap("OldCols"))
+    snap("DimensionLast") = last
+    ' Header heights vary even when the entire body has one height.
+    snap("HeaderHeights") = PQCaptureRowHeights(ws, 1, PQ_OUTPUT_FIRST_ROW - 1)
+    snap("UniformHeight") = -1#
+    If PQNoHiddenRows(ws, PQ_OUTPUT_FIRST_ROW, last) Then
+        If PQUniformRowHeight(ws.Rows(PQ_OUTPUT_FIRST_ROW).Resize(last - PQ_OUTPUT_FIRST_ROW + 1), height) Then _
+            snap("UniformHeight") = height
+    End If
+    If CDbl(snap("UniformHeight")) < 0# Then _
+        snap("Heights") = PQCaptureRowHeights(ws, PQ_OUTPUT_FIRST_ROW, last)
+    ReDim widths(1 To cols)
+    For c = 1 To cols
+        If ws.Columns(c).Hidden Then widths(c) = -1# Else widths(c) = ws.Columns(c).ColumnWidth
+    Next
+    snap("ColumnWidths") = widths
+End Sub
+
+Private Sub PQRestoreRowHeights(ByVal ws As Worksheet, ByRef heights As Variant)
+    Dim r As Long, runStart As Long, height As Double, runHeight As Double
+    For r = LBound(heights) To UBound(heights) + 1
+        height = -1#
+        If r <= UBound(heights) Then
+            height = CDbl(heights(r))
+            If CBool(ws.Rows(r).Hidden) <> (height < 0#) Then ws.Rows(r).Hidden = (height < 0#)
+        End If
+        If runStart > 0 Then
+            If height <> runHeight Then
+                ws.Rows(runStart).Resize(r - runStart).RowHeight = runHeight
+                runStart = 0
+            End If
+        End If
+        If height >= 0# And runStart = 0 Then runStart = r: runHeight = height
+    Next
+    For r = LBound(heights) To UBound(heights)
+        height = CDbl(heights(r))
+        If CBool(ws.Rows(r).Hidden) <> (height < 0#) Then GoTo Mismatch
+        If height >= 0# Then
+            If Abs(CDbl(ws.Rows(r).RowHeight) - height) > 0.01 Then GoTo Mismatch
+        End If
+    Next
+    Exit Sub
+Mismatch:
+    RaiseReaderError "OUTPUT_ROLLBACK_FAILED", "出力値の復元を確認できません: " & ws.Name
+End Sub
+
+Private Sub PQRestoreDimensions(ByVal ws As Worksheet, ByVal snap As Object)
+    Dim last As Long, r As Long, c As Long, height As Double, actual As Double, width As Double
+    Dim widths As Variant, heights As Variant, body As Range
+    last = CLng(snap("DimensionLast")): height = CDbl(snap("UniformHeight"))
+    ' Changing a column width can affect wrapped rows. Restore row heights last.
+    widths = snap("ColumnWidths")
+    For c = 1 To UBound(widths)
+        width = CDbl(widths(c))
+        With ws.Columns(c)
+            If CBool(.Hidden) <> (width < 0#) Then .Hidden = (width < 0#)
+            If width >= 0# Then .ColumnWidth = width
+            If CBool(.Hidden) <> (width < 0#) Then GoTo Mismatch
+            If width >= 0# Then
+                If Abs(CDbl(.ColumnWidth) - width) > 0.001 Then GoTo Mismatch
+            End If
+        End With
+    Next
+    heights = snap("HeaderHeights")
+    PQRestoreRowHeights ws, heights
+    If height < 0# Then
+        heights = snap("Heights")
+        PQRestoreRowHeights ws, heights
+    Else
+        Set body = ws.Rows(PQ_OUTPUT_FIRST_ROW).Resize(last - PQ_OUTPUT_FIRST_ROW + 1)
+        ' A uniform snapshot was recorded only when *all* these rows were visible.
+        If Not PQNoHiddenRows(ws, PQ_OUTPUT_FIRST_ROW, last) Then
+            For r = PQ_OUTPUT_FIRST_ROW To last
+                If ws.Rows(r).Hidden Then ws.Rows(r).Hidden = False
+            Next
+        End If
+        PQApplyRowHeights ws, PQ_OUTPUT_FIRST_ROW, last, Nothing, height
+        If PQNoHiddenRows(ws, PQ_OUTPUT_FIRST_ROW, last) And PQUniformRowHeight(body, actual) Then
+            If Abs(actual - height) > 0.01 Then GoTo Mismatch
+        Else
+            For r = PQ_OUTPUT_FIRST_ROW To last
+                If ws.Rows(r).Hidden Then GoTo Mismatch
+                If Abs(CDbl(ws.Rows(r).RowHeight) - height) > 0.01 Then GoTo Mismatch
+            Next
+        End If
+    End If
+    Exit Sub
+Mismatch:
+    RaiseReaderError "OUTPUT_ROLLBACK_FAILED", "出力値の復元を確認できません: " & ws.Name
+End Sub

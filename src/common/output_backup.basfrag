@@ -1,0 +1,48 @@
+Private Sub PQCaptureOutput(ByVal snap As Object, ByRef backup As Workbook)
+    Dim ws As Worksheet, saved As Worksheet
+    Set ws = snap("Sheet")
+    If ws Is Nothing Then Exit Sub
+    PQCaptureDimensions ws, snap
+    If backup Is Nothing Then
+        Set backup = Application.Workbooks.Add(xlWBATWorksheet)
+        Set saved = backup.Worksheets(1)
+    Else
+        Set saved = backup.Worksheets.Add(After:=backup.Worksheets(backup.Worksheets.Count))
+    End If
+    If backup.Date1904 <> ws.Parent.Date1904 Then backup.Date1904 = ws.Parent.Date1904
+    saved.Name = CStr(snap("Name"))
+    Set snap("Backup") = saved
+    PQTransferSnapshot ws, saved, snap, True
+    saved.CustomProperties.Add Name:="PdfReaderPQBackupTarget", Value:=ws.Parent.Name & "!" & ws.Name
+    saved.CustomProperties.Add Name:="PdfReaderPQBackupTag", Value:=CStr(snap("OldTag"))
+End Sub
+
+Private Sub PQTransferSnapshot(ByVal original As Worksheet, ByVal dest As Worksheet, ByVal snap As Object, ByVal capturing As Boolean)
+    Dim areas As Collection, area As Range
+    Dim oldLast As Long, oldCols As Long, newLast As Long, newCols As Long
+    Dim splitAtMerges As Boolean, plainCopy As Boolean
+    oldLast = CLng(snap("OldLast")): oldCols = CLng(snap("OldCols"))
+    newLast = CLng(snap("NewLast")): newCols = CLng(snap("NewCols"))
+    Set areas = New Collection
+    If oldLast >= newLast And oldCols >= newCols Then
+        areas.Add original.Cells(1, 1).Resize(oldLast, oldCols)
+    ElseIf newLast >= oldLast And newCols >= oldCols Then
+        areas.Add original.Cells(1, 1).Resize(newLast, newCols)
+    Else
+        ' An L-shaped union has an unowned corner. Copy only the two owned rectangles.
+        Set areas = PQRangeDifference(original, newLast, newCols, oldLast, oldCols)
+        areas.Add original.Cells(1, 1).Resize(oldLast, oldCols)
+        splitAtMerges = True
+    End If
+    ' Direct Range.Copy is safe for plain cells. Never let it copy a worksheet object.
+    plainCopy = (original.Shapes.Count = 0)
+    For Each area In areas
+        dest.Range(area.Address).UnMerge
+    Next
+    For Each area In areas
+        PQSnapshotArea area, dest, splitAtMerges, plainCopy
+    Next
+    For Each area In areas
+        PQVerifyCopiedArea area, dest.Range(area.Address), capturing
+    Next
+End Sub

@@ -1,5 +1,15 @@
 # PDF Reader PQ
 
+
+- Separately managed Common 1.0.2 foundation with the pre-split PQ 1.03 behavior and public API retained.
+- Japanese and English BAS verified on 32-bit and 64-bit Windows Excel in Japanese Office.
+- Some layout blanks differ from 1.00 (empty cells rather than zero-length strings); the internal version label remains 1.03.
+
+Back up the workbook and replace the existing reader with one BAS in the same language. Common is included. Requires a working Power Query PDF connector and Mashup OLE DB provider. OCR and password-protected PDFs are unsupported. English Office is unverified; compatibility or faster performance in every environment is not guaranteed.
+
+[Release downloads](https://github.com/xxxxShinxxxx/pdf-reader-pq/releases)
+
+
 Extract text and tables from PDFs in Excel VBA using Power Query. Import a single BAS module and use PDF extraction in your own macros.
 
 [日本語](README.ja.md) · [API Reference](docs/API.md) · [Examples](examples/README.md)
@@ -34,6 +44,8 @@ End Sub
 ```
 
 Select a PDF in the file picker. The results appear on the `PDF Text` and `PDF Layout` worksheets. You can also pass a file path directly.
+
+Example output from the original release:
 
 ![PDF Text worksheet example](docs/images/text-output.en.png)
 

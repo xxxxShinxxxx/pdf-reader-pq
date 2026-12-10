@@ -1,5 +1,17 @@
 # PDF Reader PQ
 
+
+- Common 1.0.2とPQエンジンを独立管理する構成に整理し、分離前のPQ 1.03の機能・公開APIを維持しました。
+- 日本語版・英語版BASを32bit・64bit Excelの日本語Office環境で検証しました。
+- 旧版1.00からは一部のレイアウト空欄が未入力セル（Empty）に変わります。内部版表示は1.03のままです。
+
+既存ブックをバックアップし、旧モジュールを取り外して同じ言語のBASを1本インポートしてください。Commonの追加インポートは不要です。
+
+Windows版ExcelのPower Query PDFコネクタとMashup OLE DBプロバイダーが必要です。画像のみのPDFのOCRやパスワード付きPDFは対象外です。英語Officeは未検証で、すべての環境での動作や高速化を保証するものではありません。
+
+[Release downloads](https://github.com/xxxxShinxxxx/pdf-reader-pq/releases)
+
+
 Excel VBAからPDFの文字と表を取得するライブラリです。ExcelのPower Queryを利用し、BASファイル1つで既存のマクロに組み込めます。
 
 [English](README.md) · [APIリファレンス](docs/API.ja.md) · [使用例](examples/README.md)
@@ -34,6 +46,8 @@ End Sub
 ```
 
 PDFの選択ダイアログが開き、`PDF文字`と`PDFレイアウト`に抽出結果が出力されます。ファイルパスを引数で指定することもできます。
+
+初回公開時の出力例：
 
 ![PDF文字シートの出力例](docs/images/text-output.png)
 

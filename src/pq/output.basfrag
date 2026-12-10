@@ -1,0 +1,467 @@
+' @@common/output_target.basfrag@@
+
+Private Sub WriteResultToWorkbook( _
+    ByVal targetWb As Workbook, ByVal result As Object, _
+    ByVal showText As Boolean, ByVal showLayout As Boolean)
+
+    Dim plan As Object, snapshots As Collection, snap As Object
+    Dim backup As Workbook, wsText As Worksheet, wsLayout As Worksheet
+    Dim code As String, message As String, recovery As String
+    Dim number As Long, source As String, description As String
+    Dim critical As Boolean, changed As Boolean, rollbackFailed As Boolean
+    Dim i As Long, closed As Boolean, t As Double
+    On Error GoTo Failed
+    mCommitState = "UNTOUCHED"
+    If PQ_DEBUG_TIMING Then t = NowMs()
+    Set plan = PQBuildOutputPlan(result)
+    PQTimerLog "PQBuildOutputPlan", t
+    PQCheckCancel
+    ' Staging may yield. Re-read ownership, the expansion ranges and protection before committing.
+    If Not ValidateTargetWorkbookForWrite(targetWb, showText, showLayout, code, message) Then RaiseReaderError code, message
+    Set snapshots = New Collection
+    snapshots.Add PQOutputSnapshot(targetWb, SHEET_NAME_TEXT, "TEXT", CLng(plan("TextLast")), 4)
+    snapshots.Add PQOutputSnapshot(targetWb, SHEET_NAME_LAYOUT, "LAYOUT", CLng(plan("LayoutLast")), CLng(plan("LayoutCols")))
+    For Each snap In snapshots
+        PQPreflightOutput targetWb, snap
+    Next
+    ' No yield occurs after this point until writing, rollback, and backup cleanup finish.
+    critical = True
+    PQBeginCritical
+    If PQ_DEBUG_TIMING Then t = NowMs()
+    For Each snap In snapshots
+        PQCaptureOutput snap, backup
+    Next
+    PQTimerLog "PQCaptureOutput", t
+    PQSetStage "WRITE_OUTPUT"
+    If PQ_DEBUG_TIMING Then t = NowMs()
+    For Each snap In snapshots
+        PQPublishBody targetWb, snap, plan
+    Next
+    PQTimerLog "PQPublishBody", t
+    Set wsText = snapshots(1)("Sheet")
+    Set wsLayout = snapshots(2)("Sheet")
+    If PQ_DEBUG_TIMING Then t = NowMs()
+    PQVerifyPlannedOutput wsText, plan, False
+    PQVerifyPlannedOutput wsLayout, plan, True
+    PQTimerLog "VerifyPublished", t
+    mCommitState = "PUBLISHED"
+    ' Apply cosmetic styles on the actual sheet so AutoFit uses its own font metrics and visible columns.
+    If PQ_DEBUG_TIMING Then t = NowMs()
+    PQStyleOutput wsText, plan, False
+    PQTimerLog "StyleText", t
+    If PQ_DEBUG_TIMING Then t = NowMs()
+    PQStyleOutput wsLayout, plan, True
+    PQTimerLog "StyleLayout", t
+    PQApplyOutputVisibility wsText, wsLayout, showText, showLayout
+    If CBool(snapshots(1)("Created")) Then PQConfigureOutputView wsText
+    If CBool(snapshots(2)("Created")) Then PQConfigureOutputView wsLayout
+    GoTo Cleanup
+Failed:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    PQRecordFailure PQOutputErrorCode(number, source), description, "OUTPUT", number, source, description
+    Resume Rollback
+Rollback:
+    On Error GoTo RecoveryFailed
+    If Not snapshots Is Nothing Then
+        For i = snapshots.Count To 1 Step -1
+            Set snap = snapshots(i)
+            If CBool(snap("Changed")) Or CBool(snap("Created")) Then
+                changed = True
+                If Not PQRestoreOutput(snap, targetWb) Then rollbackFailed = True
+            End If
+        Next
+    End If
+    If rollbackFailed Then
+        mCommitState = "ROLLBACK_FAILED"
+        recovery = "前回の出力値を復元できませんでした。このブックを上書き保存せず、残った出力と退避値を確認してください。"
+        If Not backup Is Nothing Then
+            recovery = recovery & vbCrLf & "退避ブック: " & backup.Name
+        End If
+        PQBlockOutput recovery
+    ElseIf changed Then
+        mCommitState = "ROLLED_BACK"
+    End If
+    GoTo Cleanup
+RecoveryFailed:
+    rollbackFailed = True: mCommitState = "ROLLBACK_FAILED"
+    PQRecordFailure "OUTPUT_ROLLBACK_FAILED", Err.Description, "ROLLBACK", Err.Number, Err.Source, Err.Description, 3, "WORKBOOK"
+    PQBlockOutput "出力の復旧を完了できませんでした。このブックを上書き保存せず、残っている退避ブックと出力値を確認してください。"
+    Resume Cleanup
+Cleanup:
+    On Error GoTo 0
+    If Not rollbackFailed Then
+        closed = PQCloseOwnedWorkbook(backup, "出力値の退避ブック")
+    End If
+    If critical Then PQEndCritical
+    If number <> 0 Then Err.Raise number, source, description
+End Sub
+
+' @@common/output_boundary.basfrag@@
+
+' @@common/output_backup.basfrag@@
+
+Private Function PQRenderPlannedCells(ByVal ws As Worksheet, ByVal plan As Object, ByVal isLayout As Boolean) As Range
+    Dim area As Range, row As Variant, mergedRows As Object
+    If isLayout Then
+        Set area = ws.Cells(1, 1).Resize(CLng(plan("LayoutLast")), CLng(plan("LayoutCols")))
+        area.NumberFormat = "@": area.Value2 = plan("LayoutData")
+        For Each row In Array(4, 5, 6, 8)
+            ws.Cells(CLng(row), 1).Resize(1, 8).Merge
+        Next
+        Set mergedRows = plan("MergedRows")
+        For Each row In mergedRows.Keys
+            ws.Cells(CLng(row), 1).Resize(1, CLng(mergedRows(row))).Merge
+        Next
+    Else
+        Set area = ws.Cells(1, 1).Resize(CLng(plan("TextLast")), 4)
+        area.NumberFormat = "@": area.Value2 = plan("TextData")
+    End If
+    Set PQRenderPlannedCells = area
+End Function
+
+Private Sub PQPublishBody(ByVal wb As Workbook, ByVal snap As Object, ByVal plan As Object)
+    Dim ws As Worksheet, area As Range, oldLast As Long, oldCols As Long, newLast As Long, newCols As Long
+    Set ws = snap("Sheet")
+    oldLast = CLng(snap("OldLast")): oldCols = CLng(snap("OldCols"))
+    newLast = CLng(snap("NewLast")): newCols = CLng(snap("NewCols"))
+    If ws Is Nothing Then
+        Set ws = wb.Worksheets.Add(After:=wb.Sheets(wb.Sheets.Count))
+        Set snap("Sheet") = ws: snap("Created") = True
+        ws.Name = CStr(snap("Name"))
+    End If
+    snap("Changed") = True: mCommitState = "WRITING"
+    If oldLast > 0 Then ws.Range("A1").Resize(oldLast, oldCols).UnMerge
+    Set area = ws.Range("A1").Resize(newLast, newCols)
+    area.UnMerge
+    Set area = PQRenderPlannedCells(ws, plan, CStr(snap("Role")) = "LAYOUT")
+    If oldLast > 0 Then
+        For Each area In PQRangeDifference(ws, oldLast, oldCols, newLast, newCols)
+            area.Clear
+        Next
+    End If
+    PQSetOutputTag ws, PQ_OUTPUT_TAG & "|" & CStr(snap("Role")) & "|" & CStr(newLast) & "|" & CStr(newCols)
+End Sub
+
+' @@common/output_restore.basfrag@@
+
+Private Sub PQSetPlanHeaders(ByRef data As Variant, ByVal result As Object, ByVal count As Long, ByVal isLayout As Boolean)
+    Dim path As String, name As String, pos As Long
+    path = CStr(result("PdfPath")): pos = InStrRev(path, "\")
+    If pos > 0 Then name = Mid$(path, pos + 1) Else name = path
+    data(4, 1) = name
+    If isLayout Then
+        data(2, 1) = "PDF表と文字の読み取り " & MODULE_VERSION
+        data(5, 1) = CStr(result("PageCount")) & "ページ / " & CStr(count) & "ページ領域。行ごとの文字は「PDF文字」に保存しています。"
+        data(6, 1) = "Power Queryの列と空欄をページ別に表示します。元PDFの結合・罫線は再現しません。"
+        data(8, 1) = "読み取り結果"
+    Else
+        data(2, 1) = "PDFの抽出文字 " & MODULE_VERSION
+        data(5, 1) = CStr(result("PageCount")) & "ページ / " & Format$(count, "#,##0") & "行。列配置は「PDFレイアウト」に保存しています。"
+        data(6, 1) = "抽出した行を1行ずつ表示します。列配置は「PDFレイアウト」で確認できます。"
+        data(8, 1) = "文字": data(8, 2) = "ページ": data(8, 3) = "行": data(8, 4) = "状態"
+    End If
+End Sub
+
+' @@common/output_dimensions.basfrag@@
+
+Private Sub PQAddStyleArea(ByRef batch As Range, ByVal area As Range)
+    If batch Is Nothing Then
+        Set batch = area
+    Else
+        Set batch = Application.Union(batch, area)
+    End If
+End Sub
+
+Private Sub PQStylePageHeaders(ByVal headers As Range, ByVal setHeight As Boolean)
+    With headers
+        .Interior.Color = RGB(234, 239, 246): .Font.Bold = True
+        .VerticalAlignment = xlCenter
+        If setHeight Then .RowHeight = 24
+    End With
+End Sub
+
+Private Sub PQStyleOutput(ByVal ws As Worksheet, ByVal plan As Object, ByVal isLayout As Boolean)
+    Dim last As Long, cols As Long, area As Range, widths As Variant
+    Dim key As Variant, row As Variant, block As Variant, c As Long, i As Long
+    Dim bodyRanges As Collection, pageHeaders As Collection, batch As Range, allVisible As Boolean
+    On Error GoTo Failed
+    If isLayout Then
+        last = CLng(plan("LayoutLast")): cols = CLng(plan("LayoutCols"))
+    Else
+        last = CLng(plan("TextLast")): cols = 4
+    End If
+    Set area = ws.Range("A1").Resize(last, cols)
+    With area
+        With .Font
+            .Name = "Yu Gothic UI": .Size = 10: .Bold = False: .Color = RGB(32, 44, 64)
+        End With
+        .Interior.Pattern = xlNone
+        .Borders.LineStyle = xlNone: .HorizontalAlignment = xlLeft
+        .VerticalAlignment = xlTop: .WrapText = False
+    End With
+    PQApplyRowHeights ws, 1, last, Nothing, 18#
+    ws.Tab.Color = RGB(52, 70, 99)
+    With ws.Range("A2")
+        .Font.Size = 16: .Font.Bold = True: .Font.Color = RGB(38, 54, 80)
+    End With
+    If Not ws.Rows(2).Hidden Then ws.Rows(2).RowHeight = 32
+    With ws.Range("A3").Resize(1, IIf(isLayout, 8, 4)).Borders(xlEdgeBottom)
+        .LineStyle = xlContinuous: .Weight = xlThin: .Color = RGB(201, 210, 224)
+    End With
+    ws.Range("A6").Font.Color = RGB(89, 103, 122)
+    If isLayout Then
+        widths = plan("Widths")
+        For c = 1 To cols
+            If Not ws.Columns(c).Hidden Then ws.Columns(c).ColumnWidth = CDbl(widths(c))
+        Next
+        ws.Range("A4:H6").WrapText = True
+        PQApplyRowHeights ws, 4, 6, Nothing, 34#
+        ws.Range("A9").Resize(last - 8, cols).WrapText = True
+        Set bodyRanges = plan("BodyRanges")
+        For i = 1 To bodyRanges.Count
+            block = bodyRanges(i)
+            Set area = ws.Cells(CLng(block(0)), 1).Resize(CLng(block(1)) - CLng(block(0)) + 1, CLng(block(2)))
+            PQAddStyleArea batch, area
+            If (i Mod 32) = 0 Or i = bodyRanges.Count Then
+                With batch.Borders
+                    .LineStyle = xlContinuous: .Weight = xlThin: .Color = RGB(201, 210, 224)
+                End With
+                Set batch = Nothing
+            End If
+        Next i
+        PQAutoFitVisibleRows ws.Range("A9").Resize(last - 8, cols)
+        PQSetMinimumHeight ws, PQ_OUTPUT_FIRST_ROW, last, 18#
+        For Each key In plan("MergedRows").Keys
+            With ws.Rows(CLng(key))
+                If Not .Hidden Then
+                    If .RowHeight < 24 Then .RowHeight = 24
+                End If
+            End With
+        Next
+        Set pageHeaders = plan("PageHeaders")
+        allVisible = PQNoHiddenRows(ws, PQ_OUTPUT_FIRST_ROW, last)
+        For i = 1 To pageHeaders.Count
+            row = pageHeaders(i)
+            Set area = ws.Cells(CLng(row), 1).Resize(1, cols)
+            If allVisible Then
+                PQAddStyleArea batch, area
+                If (i Mod 32) = 0 Or i = pageHeaders.Count Then
+                    PQStylePageHeaders batch, True
+                    Set batch = Nothing
+                End If
+            Else
+                PQStylePageHeaders area, Not ws.Rows(CLng(row)).Hidden
+            End If
+        Next i
+    Else
+        ws.Range("B9").Resize(last - 8, 2).NumberFormat = "0"
+        widths = Array(90#, 9#, 10#, 14#)
+        For c = 1 To 4
+            If Not ws.Columns(c).Hidden Then ws.Columns(c).ColumnWidth = CDbl(widths(c - 1))
+        Next
+        ws.Range("A8:D8").HorizontalAlignment = xlCenter
+    End If
+    With ws.Range("A8").Resize(1, IIf(isLayout, 8, 4))
+        .Interior.Color = RGB(52, 70, 99): .Font.Color = RGB(255, 255, 255)
+        .Font.Bold = True: .VerticalAlignment = xlCenter
+        If Not ws.Rows(8).Hidden Then .RowHeight = 26
+    End With
+    Exit Sub
+Failed:
+    PQWarn "出力の外観を一部設定できませんでした: " & ws.Name & " / " & Err.Description
+End Sub
+
+' @@common/output_view.basfrag@@
+
+
+Private Function PQBuildOutputPlan(ByVal result As Object) As Object
+    Dim raw As Variant, textData As Variant, layoutData As Variant, plan As Object
+    Dim hasText As Object, mergedRows As Object, pageHeaders As Collection
+    Dim bodyRanges As Collection, widths() As Double
+    Dim parts() As String, r As Long, c As Long, n As Long, dataCols As Long
+    Dim page As Long, priorPage As Long, groups As Long, outRow As Long, pageLine As Long
+    Dim w As Double
+    Dim groupStart As Long, partCount As Long, s As String, rowText As String, cols As Long, last As Long
+    raw = result("RawRows")
+    If IsEmpty(raw) Then RaiseReaderError "NO_PAGE_DATA", "ページ単位の文字データがないため、シートへ出力できません。"
+    n = UBound(raw, 1): dataCols = UBound(raw, 2) - 1
+    If n < 1 Or n > PQ_OUTPUT_MAX_ROWS - 8 Or dataCols < 1 Or dataCols > PQ_OUTPUT_MAX_COLS Then RaiseReaderError "OUTPUT_LIMIT", "シートへ出力できる行・列の範囲を超えています。"
+    cols = dataCols
+    If cols < 8 Then cols = 8
+    Set hasText = CreateObject("Scripting.Dictionary")
+    Set mergedRows = CreateObject("Scripting.Dictionary")
+    Set pageHeaders = New Collection: Set bodyRanges = New Collection
+    priorPage = -1
+    For r = 1 To n
+        page = CLng(raw(r, 1))
+        If page <= 0 Then RaiseReaderError "INVALID_RESULT", "ページ番号が正しくありません。"
+        If page <> priorPage Then groups = groups + 1
+        priorPage = page
+        If Not hasText.Exists(page) Then hasText.Add page, False
+        If Not CBool(hasText(page)) Then
+            For c = 1 To dataCols
+                s = SafeStr(raw(r, c + 1))
+                If PqHasText(s) Then
+                    hasText(page) = True
+                    Exit For
+                End If
+            Next
+        End If
+        If (r And &HFF&) = 0 Then PQCheckCancel
+    Next
+    last = 8 + n + groups + (groups - 1) * 2
+    PQCheckOutputSize last, cols
+    PQCheckOutputSize n + 8, 4
+    ReDim textData(1 To n + 8, 1 To 4)
+    ReDim layoutData(1 To last, 1 To cols)
+    ReDim widths(1 To cols)
+    ReDim parts(1 To dataCols)
+    For c = 1 To cols: widths(c) = 12#: Next
+    outRow = 9: priorPage = -1
+    For r = 1 To n
+        page = CLng(raw(r, 1))
+        If page <> priorPage Then
+            If priorPage <> -1 Then
+                bodyRanges.Add Array(groupStart, outRow - 1, dataCols)
+                outRow = outRow + 2
+            End If
+            pageHeaders.Add outRow
+            mergedRows.Add outRow, cols
+            layoutData(outRow, 1) = "ページ " & CStr(page) & " / 読み取り結果"
+            outRow = outRow + 1: groupStart = outRow: pageLine = 0
+        End If
+        pageLine = pageLine + 1: partCount = 0
+        For c = 1 To dataCols
+            s = SafeStr(raw(r, c + 1))
+            If Len(s) > 0 Then layoutData(outRow, c) = s
+            If PqHasText(s) Then
+                partCount = partCount + 1: parts(partCount) = s
+                w = CDbl(Len(s)) * 1.5 + 2#
+                If w > 60# Then w = 60#
+                If w > widths(c) Then widths(c) = w
+            End If
+        Next
+        rowText = JoinStringSlice(parts, partCount, COLUMN_JOIN_DELIMITER)
+        ' シート文字数を超えるときは黙って切り捨てず、既存結果を保護して中止します。
+        If Len(rowText) > EXCEL_MAX_CELL_CHARS Then
+            RaiseReaderError "CELL_TEXT_TOO_LONG", "シートへ書く文字列がセル上限を超えています。文字は切り捨てません。"
+        End If
+        textData(r + 8, 1) = rowText: textData(r + 8, 2) = page: textData(r + 8, 3) = pageLine
+        If CBool(hasText(page)) Then
+            If partCount > 0 Then textData(r + 8, 4) = "取得" Else textData(r + 8, 4) = "空欄"
+        Else
+            textData(r + 8, 4) = "文字なし"
+            If pageLine = 1 Then
+                For c = 1 To cols: layoutData(outRow, c) = Empty: Next
+                layoutData(outRow, 1) = "取得できる文字がありません（画像のみのページなど）。"
+                mergedRows.Add outRow, cols
+            End If
+        End If
+        priorPage = page: outRow = outRow + 1
+        If (r And &HFF&) = 0 Then PQCheckCancel
+    Next
+    bodyRanges.Add Array(groupStart, outRow - 1, dataCols)
+    PQSetPlanHeaders textData, result, n, False
+    PQSetPlanHeaders layoutData, result, groups, True
+    PQProtectOutputValues textData
+    PQProtectOutputValues layoutData
+    Set plan = CreateObject("Scripting.Dictionary")
+    plan("TextData") = textData: plan("LayoutData") = layoutData
+    plan("TextLast") = n + 8: plan("LayoutLast") = last: plan("LayoutCols") = cols
+    plan("Widths") = widths: plan("PageGroups") = groups
+    Set plan("MergedRows") = mergedRows: Set plan("PageHeaders") = pageHeaders
+    Set plan("BodyRanges") = bodyRanges
+    Set PQBuildOutputPlan = plan
+End Function
+
+' @@common/output_tags.basfrag@@
+
+' @@common/output_snapshot.basfrag@@
+
+Private Function PQMatchesPlannedCell(ByRef wanted As Variant, ByRef actual As Variant) As Boolean
+    Dim wLen As Long
+    If IsEmpty(wanted) And IsEmpty(actual) Then
+        PQMatchesPlannedCell = True
+        Exit Function
+    End If
+    If VarType(wanted) = vbString Then
+        wLen = Len(wanted)
+        If wLen >= 2 Then
+            If AscW(wanted) = 39 Then
+                If VarType(actual) <> vbString Then Exit Function
+                If Len(actual) <> wLen - 1 Then Exit Function
+                PQMatchesPlannedCell = (InStr(2, CStr(wanted), CStr(actual), vbBinaryCompare) = 2)
+                Exit Function
+            End If
+        End If
+    End If
+    PQMatchesPlannedCell = PQSameCellValue(wanted, actual)
+End Function
+
+Private Sub PQVerifyPlannedOutput(ByVal ws As Worksheet, ByVal plan As Object, ByVal isLayout As Boolean)
+    Dim expected As Variant, actual As Variant, key As Variant
+    Dim area As Range, chunk As Range, merged As Range, mergedRows As Object
+    Dim first As Long, count As Long, rowsN As Long, cols As Long, r As Long, c As Long
+    Dim width As Long, runStart As Long, mergedWidth() As Long
+
+    If isLayout Then
+        expected = plan("LayoutData")
+        Set mergedRows = plan("MergedRows")
+    Else
+        expected = plan("TextData")
+    End If
+    rowsN = UBound(expected, 1): cols = UBound(expected, 2)
+    If isLayout Then
+        ReDim mergedWidth(1 To rowsN)
+        For Each key In Array(4, 5, 6, 8)
+            mergedWidth(CLng(key)) = 8
+        Next
+        For Each key In mergedRows.Keys
+            mergedWidth(CLng(key)) = CLng(mergedRows(key))
+        Next
+    End If
+    Set area = ws.Cells(1, 1).Resize(rowsN, cols)
+    PQAssertNoOutputFormula area
+    ' Keep the worksheet readback bounded even on 32-bit Excel.
+    For first = 1 To rowsN Step 4096
+        count = rowsN - first + 1
+        If count > 4096 Then count = 4096
+        Set chunk = area.Cells(first, 1).Resize(count, cols)
+        PQReadBlockValues chunk, actual
+        For r = 1 To count
+            For c = 1 To cols
+                If Not PQMatchesPlannedCell(expected(first + r - 1, c), actual(r, c)) Then
+                    RaiseReaderError "OUTPUT_VERIFY_FAILED", "シートの文字・数値を照合できません: " & ws.Name & "!" & chunk.Cells(r, c).Address(False, False)
+                End If
+            Next c
+        Next r
+        PQCheckCancel
+    Next first
+
+    If Not isLayout Then
+        PQVerifyUnmerged area
+        Exit Sub
+    End If
+    For r = 1 To rowsN + 1
+        width = 0
+        If r <= rowsN Then width = mergedWidth(r)
+        If r > rowsN Or width > 0 Then
+            If runStart > 0 Then
+                PQVerifyUnmerged area.Cells(runStart, 1).Resize(r - runStart, cols)
+                runStart = 0
+            End If
+            If width > 0 Then
+                Set merged = area.Cells(r, 1).MergeArea
+                If merged.Row <> r Or merged.Column <> 1 Or _
+                   merged.Rows.Count <> 1 Or merged.Columns.Count <> width Then
+                    RaiseReaderError "OUTPUT_VERIFY_FAILED", "ページ見出しの範囲を照合できません。"
+                End If
+                If width < cols Then PQVerifyUnmerged area.Cells(r, width + 1).Resize(1, cols - width)
+            End If
+        ElseIf runStart = 0 Then
+            runStart = r
+        End If
+    Next r
+End Sub
+
+' @@common/output_verification.basfrag@@

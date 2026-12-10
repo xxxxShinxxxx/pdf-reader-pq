@@ -1,10 +1,22 @@
-# PDF Reader PQ 1.00 API
+# PDF Reader PQ 1.0.3 API
 
 [English](API.md) · [エラーと復旧](ERRORS.ja.md) · [旧版からの移行](MIGRATION.ja.md)
 
 PDF Reader PQは、Windows版ExcelのPower Query `Pdf.Tables`を使用するVBAライブラリです。配布物は単一の標準BASで、追加の参照設定は不要です。日本語版または英語版のどちらか一方を、利用するVBAプロジェクトへ取り込んでください。
 
 対応環境や制約については[互換性・制限](COMPATIBILITY.md)を参照してください。
+
+## 差し替え可能な呼出し
+
+同じ言語の対応エンジンへ交換する業務マクロでは、`PDF_ReadText`、`PDF_ReadTextFromPath`、`PDF_GetLastError` をモジュール名なしで呼び出します。PQ 版のモジュール名は `modPdfReaderPQ`、JS 版は `modPdfReaderJS` です。モジュール名を明記した呼出しや `Application.Run` の文字列に旧名を含む場合は、交換時に呼出し先を更新します。同一ブックに取り込む読取り BAS は1本です。JS 1.0.4との同言語BASの往復交換を確認しています。抽出結果自体の一致は保証しません。
+
+```vb
+ok = PDF_ReadText(pdfPath)
+Set result = PDF_ReadTextFromPath(pdfPath)
+Set diagnostic = PDF_GetLastError()
+```
+
+[共通契約と交換試験](COMMON_CONTRACT.ja.md)
 
 ## 1. シートへ出力する
 

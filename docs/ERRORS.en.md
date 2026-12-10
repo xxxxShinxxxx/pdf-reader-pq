@@ -1,4 +1,4 @@
-# PDF Reader PQ 1.00 errors and recovery
+# PDF Reader PQ 1.0.3 errors and recovery
 
 [日本語](ERRORS.ja.md) · [API](API.md) · [Migration](MIGRATION.en.md)
 

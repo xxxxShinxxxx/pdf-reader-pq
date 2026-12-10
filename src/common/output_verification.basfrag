@@ -1,0 +1,114 @@
+Private Sub PQVerifyUnmerged(ByVal area As Range)
+    Dim flag As Variant, row As Range
+    flag = area.MergeCells
+    If IsNull(flag) Then
+        For Each row In area.Rows
+            flag = row.MergeCells
+            If IsNull(flag) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "意図しない結合セルを検出しました。"
+            If CBool(flag) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "意図しない結合セルを検出しました。"
+        Next row
+    ElseIf CBool(flag) Then
+        RaiseReaderError "OUTPUT_VERIFY_FAILED", "意図しない結合セルを検出しました。"
+    End If
+End Sub
+
+Private Sub PQVerifyCopiedArea(ByVal source As Range, ByVal target As Range, Optional ByVal valuesOnly As Boolean = False)
+    Dim a As Variant, b As Variant, va As Variant, vb As Variant
+    Dim first As Long, count As Long, rowsN As Long, cols As Long, r As Long, c As Long
+    Dim sourceCell As Range, targetCell As Range, sourceChunk As Range, targetChunk As Range
+    Dim checkFormulas As Boolean, skipMerge As Boolean, rowHasMerge As Boolean
+
+    rowsN = source.Rows.Count: cols = source.Columns.Count
+    If rowsN <> target.Rows.Count Or cols <> target.Columns.Count Then
+        RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元したセルの値を確認できません。"
+    End If
+    If valuesOnly Then
+        PQAssertNoOutputFormula target
+    Else
+        va = source.HasFormula: vb = target.HasFormula
+        If IsNull(va) Xor IsNull(vb) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元した数式の有無を確認できません。"
+        If IsNull(va) Then
+            checkFormulas = True
+        Else
+            If CBool(va) <> CBool(vb) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元した数式の有無を確認できません。"
+            checkFormulas = CBool(va)
+        End If
+    End If
+    For first = 1 To rowsN Step 1024
+        count = rowsN - first + 1
+        If count > 1024 Then count = 1024
+        Set sourceChunk = source.Cells(first, 1).Resize(count, cols)
+        Set targetChunk = target.Cells(first, 1).Resize(count, cols)
+        PQReadBlockValues sourceChunk, a
+        PQReadBlockValues targetChunk, b
+        For r = 1 To count
+            For c = 1 To cols
+                If valuesOnly And VarType(a(r, c)) = vbString Then
+                    If Len(a(r, c)) > EXCEL_MAX_CELL_CHARS Then _
+                        RaiseReaderError "CELL_TEXT_TOO_LONG", "シートへ書く文字列がセル上限を超えています。文字は切り捨てません。"
+                End If
+                If Not PQSameCellValue(a(r, c), b(r, c)) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元したセルの値を確認できません。"
+                If checkFormulas Then
+                    Set sourceCell = sourceChunk.Cells(r, c): Set targetCell = targetChunk.Cells(r, c)
+                    va = sourceCell.HasFormula: vb = targetCell.HasFormula
+                    If CBool(va) <> CBool(vb) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元した数式の有無を確認できません。"
+                    If CBool(va) Then
+                        If Not PQSameCellValue(sourceCell.Formula, targetCell.Formula) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元した数式を確認できません。"
+                    End If
+                End If
+            Next c
+        Next r
+    Next first
+
+    va = source.MergeCells: vb = target.MergeCells
+    If Not IsNull(va) And Not IsNull(vb) Then skipMerge = Not CBool(va) And Not CBool(vb)
+    If Not skipMerge Then
+        For r = 1 To rowsN
+            va = source.Rows(r).MergeCells: vb = target.Rows(r).MergeCells
+            rowHasMerge = True
+            If Not IsNull(va) And Not IsNull(vb) Then rowHasMerge = CBool(va) Or CBool(vb)
+            If rowHasMerge Then
+                c = 1
+                Do While c <= cols
+                    Set sourceCell = source.Cells(r, c).MergeArea
+                    Set targetCell = target.Cells(r, c).MergeArea
+                    If sourceCell.Address <> targetCell.Address Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元した結合範囲を確認できません。"
+                    c = sourceCell.Column + sourceCell.Columns.Count - source.Column + 1
+                Loop
+            End If
+        Next r
+    End If
+
+    PQVerifyNumberFormats source, target
+End Sub
+
+Private Sub PQVerifyNumberFormats(ByVal source As Range, ByVal target As Range)
+    Dim va As Variant, vb As Variant, r As Long, c As Long, n As Long, half As Long
+    va = source.NumberFormat: vb = target.NumberFormat
+    If Not IsNull(va) And Not IsNull(vb) Then
+        If CStr(va) <> CStr(vb) Then GoTo Mismatch
+        Exit Sub
+    End If
+    If source.Columns.Count > 1 Then
+        For c = 1 To source.Columns.Count
+            PQVerifyNumberFormats source.Columns(c), target.Columns(c)
+        Next c
+    Else
+        n = source.Rows.Count
+        If n > 32 Then
+            ' Text sheet columns B and C have a small text header and a long numeric body.
+            half = n \ 2
+            PQVerifyNumberFormats source.Resize(half, 1), target.Resize(half, 1)
+            PQVerifyNumberFormats source.Rows(half + 1).Resize(n - half, 1), target.Rows(half + 1).Resize(n - half, 1)
+        Else
+            For r = 1 To n
+                va = source.Cells(r, 1).NumberFormat: vb = target.Cells(r, 1).NumberFormat
+                If IsNull(va) Or IsNull(vb) Then GoTo Mismatch
+                If CStr(va) <> CStr(vb) Then GoTo Mismatch
+            Next r
+        End If
+    End If
+    Exit Sub
+Mismatch:
+    RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元した表示形式を確認できません。"
+End Sub

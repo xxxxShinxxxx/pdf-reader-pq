@@ -31,12 +31,10 @@ Option Explicit
 ' Synchronous Power Query does not guarantee immediate Esc cancellation.
 
 Private Const MODULE_NAME As String = "modPdfReaderPQ"
-Private Const MODULE_VERSION As String = "1.00"
-Private Const DEFAULT_SHOW_TEXT As Boolean = True
-Private Const DEFAULT_SHOW_LAYOUT As Boolean = True
-Private Const SHEET_NAME_TEXT As String = "PDF文字"
-Private Const SHEET_NAME_LAYOUT As String = "PDFレイアウト"
-Private Const COLUMN_JOIN_DELIMITER As String = " "
+Private Const MODULE_VERSION As String = "1.03"
+Private Const PQ_USE_TEXT_LENGTH As Boolean = True
+Private Const PQ_DEBUG_TIMING As Boolean = False
+' @@common/options.basfrag@@
 Private Const TEMP_QUERY_NAME As String = "__TempPdfQueryReader__"
 Private Const PQ_CELL_PREFIX As String = "|"
 ' Include the transfer prefix without reaching the observed truncation boundary.
@@ -45,53 +43,26 @@ Private Const MAX_PQ_ROWS As Long = 100000
 Private Const MAX_PQ_COLUMNS As Long = 256
 Private Const MAX_PQ_CELLS As Long = 2000000
 Private Const MAX_PQ_TEXT_CHARS As Long = 16000000
-Private Const READER_ERROR As Long = vbObjectError + 7100
-
-Private Type APP_SESSION_STATE
-    hasEvents As Boolean
-    prevEvents As Boolean
-    hasAlerts As Boolean
-    prevAlerts As Boolean
-    hasCancel As Boolean
-    prevCancel As Long
-    hasScreen As Boolean
-    prevScreen As Boolean
-    hasStatus As Boolean
-    prevStatus As Variant
-    hasDisplayStatus As Boolean
-    prevDisplayStatus As Boolean
-    prevWorkbook As Workbook
-    prevSheet As Object
-End Type
-
-Private mBusy As Boolean
-Private mSessionActive As Boolean
-Private mCritical As Boolean
-Private mInFinish As Boolean
-Private mStatusWritable As Boolean
-Private mStatusStage As String
-Private mCurrentStage As String
-Private mCommitState As String
-Private mLastErrorCode As String
-Private mLastErrorMessage As String
-Private mSeverity As Long
-Private mErrorStage As String
-Private mNativeNumber As Long
-Private mNativeSource As String
-Private mNativeDescription As String
-Private mWarnings As String
-Private mRecoveryScope As String
-Private mRecoveryGlobal As String
-Private mRecoveryOutput As String
+' @@common/state.basfrag@@
 Private mReadBook As Workbook
 Private mReadCloseAttempted As Boolean
 
-' @@OUTPUT_DECLARATIONS@@
-' @@PUBLIC_API@@
-' @@EXECUTION_PROCEDURES@@
-' @@ERROR_PROCEDURES@@
-' @@QUERY_PROCEDURES@@
-' @@PATH_PROCEDURES@@
-' @@UTILITY_PROCEDURES@@
-' @@DATA_PROCEDURES@@
-' @@OUTPUT_PROCEDURES@@
+' @@common/output_declarations.basfrag@@
+' @@common/api.basfrag@@
+
+' @@pq/run.basfrag@@
+' @@common/session_setup.basfrag@@
+
+' @@pq/session.basfrag@@
+
+' @@common/execution.basfrag@@
+' @@common/errors.basfrag@@
+' @@common/clock.basfrag@@
+
+' @@pq/query.basfrag@@
+' @@common/path.basfrag@@
+' @@common/utilities.basfrag@@
+
+' @@pq/utilities.basfrag@@
+' @@pq/data.basfrag@@
+' @@pq/output.basfrag@@

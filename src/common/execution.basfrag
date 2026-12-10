@@ -1,70 +1,13 @@
-Private Sub BeginAppSession(ByRef state As APP_SESSION_STATE, ByVal manageStatusBar As Boolean)
-    Dim value As Variant
-    mCurrentStage = "SETUP"
-    state.prevCancel = Application.EnableCancelKey
-    state.hasCancel = True: mSessionActive = True
-    mCritical = False: mInFinish = False: mStatusStage = "": mStatusWritable = False
-    Application.EnableCancelKey = xlErrorHandler
-    state.prevEvents = Application.EnableEvents
-    If state.prevEvents Then
-        state.hasEvents = True
-        Application.EnableEvents = False
-    End If
-    state.prevAlerts = Application.DisplayAlerts
-    If state.prevAlerts Then
-        state.hasAlerts = True
-        Application.DisplayAlerts = False
-    End If
-    If PQCaptureOptional("ScreenUpdating", value) Then
-        state.prevScreen = CBool(value)
-        If state.prevScreen Then
-            state.hasScreen = True
-            PQSetOptional "ScreenUpdating", False
-        End If
-    End If
-    PQCaptureView state
-    If manageStatusBar Then
-        If PQCaptureOptional("StatusBar", value) Then
-            state.prevStatus = value: state.hasStatus = True: mStatusWritable = True
-        End If
-        If PQCaptureOptional("DisplayStatusBar", value) Then
-            state.prevDisplayStatus = CBool(value)
-            If Not state.prevDisplayStatus Then
-                state.hasDisplayStatus = True
-                PQSetOptional "DisplayStatusBar", True
-            End If
-        End If
-    End If
-End Sub
-
-Private Sub EndAppSession(ByRef state As APP_SESSION_STATE)
-    If Not mSessionActive And Not state.hasCancel Then Exit Sub
-    PQSetStage "CLEANUP"
-    PQDisableCancellationForCleanup
-    If Not mReadCloseAttempted Then
-        mReadCloseAttempted = True
-        PQCloseOwnedWorkbook mReadBook, "PDF reading"
-    End If
-    PQRestoreView state
-    If state.hasEvents Then PQRestoreCritical "EnableEvents", state.prevEvents
-    If state.hasAlerts Then PQRestoreCritical "DisplayAlerts", state.prevAlerts
-    If state.hasScreen Then PQSetOptional "ScreenUpdating", state.prevScreen
-    If state.hasStatus Then PQSetOptional "StatusBar", state.prevStatus
-    If state.hasDisplayStatus Then PQSetOptional "DisplayStatusBar", state.prevDisplayStatus
-    If state.hasCancel Then PQRestoreCritical "EnableCancelKey", state.prevCancel
-    mSessionActive = False: mStatusWritable = False: mStatusStage = "": mCritical = False
-End Sub
-
 Private Sub PQSetStage(ByVal stage As String)
     Dim message As String, number As Long, source As String, description As String
     mCurrentStage = stage
     If Not mSessionActive Or Not mStatusWritable Then Exit Sub
     If stage = mStatusStage Then Exit Sub
     Select Case stage
-        Case "READ_PDF": message = "PDF Reader PQ：PDFを読み取っています"
-        Case "PARSE_DATA": message = "PDF Reader PQ：データを解析しています"
-        Case "WRITE_OUTPUT": message = "PDF Reader PQ：シートを更新しています"
-        Case "CLEANUP": message = "PDF Reader PQ：終了処理を行っています"
+        Case "READ_PDF": message = "PDF Reader @@EDITION@@：PDFを読み取っています"
+        Case "PARSE_DATA": message = "PDF Reader @@EDITION@@：データを解析しています"
+        Case "WRITE_OUTPUT": message = "PDF Reader @@EDITION@@：シートを更新しています"
+        Case "CLEANUP": message = "PDF Reader @@EDITION@@：終了処理を行っています"
         Case Else: Exit Sub
     End Select
     mStatusStage = stage
@@ -79,7 +22,13 @@ Unavailable:
 End Sub
 
 Private Sub PQCheckCancel()
-    If mSessionActive And Not mCritical And Not mInFinish Then DoEvents
+    Dim currentMs As Double
+    If Not mSessionActive Or mCritical Or mInFinish Then Exit Sub
+    currentMs = NowMs()
+    If ElapsedMs(mLastCancelCheckMs, currentMs) >= 100# Then
+        mLastCancelCheckMs = currentMs
+        DoEvents
+    End If
 End Sub
 
 Private Sub PQBeginCritical()

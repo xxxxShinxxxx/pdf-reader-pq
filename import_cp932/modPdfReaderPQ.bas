@@ -31,7 +31,9 @@ Option Explicit
 ' Synchronous Power Query does not guarantee immediate Esc cancellation.
 
 Private Const MODULE_NAME As String = "modPdfReaderPQ"
-Private Const MODULE_VERSION As String = "1.00"
+Private Const MODULE_VERSION As String = "1.03"
+Private Const PQ_USE_TEXT_LENGTH As Boolean = True
+Private Const PQ_DEBUG_TIMING As Boolean = False
 Private Const DEFAULT_SHOW_TEXT As Boolean = True
 Private Const DEFAULT_SHOW_LAYOUT As Boolean = True
 Private Const SHEET_NAME_TEXT As String = "PDF文字"
@@ -48,6 +50,8 @@ Private Const MAX_PQ_TEXT_CHARS As Long = 16000000
 Private Const READER_ERROR As Long = vbObjectError + 7100
 
 Private Type APP_SESSION_STATE
+    hasCalc As Boolean
+    prevCalc As Long
     hasEvents As Boolean
     prevEvents As Boolean
     hasAlerts As Boolean
@@ -66,6 +70,7 @@ End Type
 
 Private mBusy As Boolean
 Private mSessionActive As Boolean
+Private mLastCancelCheckMs As Double
 Private mCritical As Boolean
 Private mInFinish As Boolean
 Private mStatusWritable As Boolean
@@ -92,14 +97,6 @@ Private Const PQ_OUTPUT_FIRST_ROW As Long = 9
 Private Const PQ_OUTPUT_MAX_ROWS As Long = 100000
 Private Const PQ_OUTPUT_MAX_COLS As Long = 120
 Private Const PQ_OUTPUT_MAX_CELLS As Double = 2000000#
-' PDFの文字とページ別レイアウトをThisWorkbookの専用シートへ出力します。
-' pdfPath: PDFの絶対パス（文字列または単一セル）。省略時はファイル選択。
-' showText / showLayout: 表示の有無（Booleanまたは単一セル）。既定はTrue。
-' 非表示のシートも更新します。両方を非表示にするには別の表示シートが必要です。
-' 戻り値: True=成功（警告を含む）、False=取消または失敗。
-' 診断: PDF_GetLastErrorでSeverity、ErrorCode、OutputStateなどを確認します。
-' 出力シートの管理範囲は更新されます。独自データや帳票は別シートに保存してください。
-' 使用例: If PDF_ReadText() Then Debug.Print "OK"
 Public Function PDF_ReadText( _
     Optional ByVal pdfPath As Variant, _
     Optional ByVal showText As Variant, _
@@ -112,15 +109,6 @@ Public Function PDF_ReadText( _
     If Not result Is Nothing Then PDF_ReadText = CBool(result("Success"))
 End Function
 
-' 出力シートを変更せず、PDFの抽出結果をDictionaryとして返します。
-' pdfPath: PDFの絶対パス（必須）。ファイル選択は行いません。
-' showProgress: 工程表示（既定True）。Falseではステータスバーを操作しません。
-' 戻り値: Object。生成不能時はNothing。Successを確認してからデータを使用します。
-' 主要キー: Success, ErrorCode, ErrorMessage, PdfPath, Text, PageCount。
-' RawRows: Emptyまたは1始まりの2次元配列。第1列はページ番号です。
-' Tables: 2次元配列のCollection。TableInfo: 対応する表のメタデータ。
-' PageCountはPower Queryが返すページ項目数であり、PDFの物理ページ数とは限りません。
-' 使用例: Set result = PDF_ReadTextFromPath("C:\PDF\sample.pdf", False)
 Public Function PDF_ReadTextFromPath( _
     ByVal pdfPath As String, _
     Optional ByVal showProgress As Boolean = True) As Object
@@ -128,13 +116,6 @@ Public Function PDF_ReadTextFromPath( _
     Set PDF_ReadTextFromPath = PQRun(pdfPath, False, False, False, False, showProgress)
 End Function
 
-' 直近に受理されたAPI呼出しの診断情報をDictionaryとして返します。
-' 引数: なし。戻り値: Object。生成不能時はNothing。
-' Severity: 0=正常、1=警告付き成功、2=失敗、3=復旧が必要。
-' ErrorCode, ErrorMessage, ErrorStage, NativeErrorNumber, Warningsなどを取得できます。
-' 再試行前にRecoveryRequired、RecoveryScope、OutputStateも確認してください。
-' BUSYで拒否された再入呼出しは進行中の主呼出しの診断を上書きしません。
-' 使用例: Set diagnostic = PDF_GetLastError()
 Public Function PDF_GetLastError() As Object
     Dim result As Object
     On Error GoTo Unavailable
@@ -202,14 +183,15 @@ Private Function PQRun( _
     PQCheckCancel
     If writeSheets Then
         ReadPdfCore cleanPath, False, PQ_OUTPUT_MAX_ROWS - (PQ_OUTPUT_FIRST_ROW - 1), _
-            PQ_OUTPUT_MAX_COLS, PQ_OUTPUT_MAX_CELLS, result
+            PQ_OUTPUT_MAX_COLS, PQ_OUTPUT_MAX_CELLS, result, Not writeSheets
     Else
-        ReadPdfCore cleanPath, True, MAX_PQ_ROWS, MAX_PQ_COLUMNS, CDbl(MAX_PQ_CELLS), result
+        ReadPdfCore cleanPath, True, MAX_PQ_ROWS, MAX_PQ_COLUMNS, CDbl(MAX_PQ_CELLS), result, Not writeSheets
     End If
     If mSeverity >= 2 Or Not CBool(result("Success")) Then GoTo Finish
     PQCheckCancel
     If writeSheets Then
         PQSetStage "WRITE_OUTPUT"
+        PQBeginCalculation state
         WriteResultToWorkbook ThisWorkbook, result, showText, showLayout
     End If
     completed = True
@@ -243,6 +225,7 @@ Private Sub BeginAppSession(ByRef state As APP_SESSION_STATE, ByVal manageStatus
     mCurrentStage = "SETUP"
     state.prevCancel = Application.EnableCancelKey
     state.hasCancel = True: mSessionActive = True
+    mLastCancelCheckMs = NowMs()
     mCritical = False: mInFinish = False: mStatusStage = "": mStatusWritable = False
     Application.EnableCancelKey = xlErrorHandler
     state.prevEvents = Application.EnableEvents
@@ -277,6 +260,32 @@ Private Sub BeginAppSession(ByRef state As APP_SESSION_STATE, ByVal manageStatus
     End If
 End Sub
 
+Private Sub PQBeginCalculation(ByRef state As APP_SESSION_STATE)
+    Dim value As Variant, previous As Long, attempted As Boolean
+    Dim number As Long, source As String, description As String
+    On Error GoTo Failed
+    If Not PQCaptureOptional("Calculation", value) Then Exit Sub
+    previous = CLng(value)
+    If previous = xlCalculationManual Then Exit Sub
+    attempted = True
+    PQSetOptional "Calculation", xlCalculationManual
+    If PQCaptureOptional("Calculation", value) Then
+        If CLng(value) = xlCalculationManual Then
+            state.prevCalc = previous
+            state.hasCalc = True
+            Exit Sub
+        End If
+        If CLng(value) = previous Then Exit Sub
+    End If
+    ' If Excel cannot confirm the new setting, restore the original immediately.
+    PQRestoreCritical "Calculation", previous
+    Exit Sub
+Failed:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    If attempted And Not state.hasCalc Then PQRestoreCritical "Calculation", previous
+    Err.Raise number, source, description
+End Sub
+
 Private Sub EndAppSession(ByRef state As APP_SESSION_STATE)
     If Not mSessionActive And Not state.hasCancel Then Exit Sub
     PQSetStage "CLEANUP"
@@ -286,6 +295,7 @@ Private Sub EndAppSession(ByRef state As APP_SESSION_STATE)
         PQCloseOwnedWorkbook mReadBook, "PDF reading"
     End If
     PQRestoreView state
+    If state.hasCalc Then PQRestoreCritical "Calculation", state.prevCalc
     If state.hasEvents Then PQRestoreCritical "EnableEvents", state.prevEvents
     If state.hasAlerts Then PQRestoreCritical "DisplayAlerts", state.prevAlerts
     If state.hasScreen Then PQSetOptional "ScreenUpdating", state.prevScreen
@@ -319,7 +329,13 @@ Unavailable:
 End Sub
 
 Private Sub PQCheckCancel()
-    If mSessionActive And Not mCritical And Not mInFinish Then DoEvents
+    Dim currentMs As Double
+    If Not mSessionActive Or mCritical Or mInFinish Then Exit Sub
+    currentMs = NowMs()
+    If ElapsedMs(mLastCancelCheckMs, currentMs) >= 100# Then
+        mLastCancelCheckMs = currentMs
+        DoEvents
+    End If
 End Sub
 
 Private Sub PQBeginCritical()
@@ -546,28 +562,48 @@ Private Sub AppendDetail(ByRef target As String, ByVal value As String)
     target = target & value
 End Sub
 
-Private Function FormatCellForSheet(ByVal s As String) As String
+Private Function FormatCellForSheet(ByRef s As String) As String
     If Len(s) = 0 Then Exit Function
     If Len(s) > EXCEL_MAX_CELL_CHARS Then
         RaiseReaderError "CELL_TEXT_TOO_LONG", "シートへ書く文字列がセル上限を超えています。文字は切り捨てません。"
     End If
     FormatCellForSheet = "'" & s
 End Function
+Private Function NowMs() As Double
+    NowMs = CDbl(Timer) * 1000#
+End Function
+
+Private Function ElapsedMs(ByVal startMs As Double, ByVal endMs As Double) As Double
+    ElapsedMs = endMs - startMs
+    If ElapsedMs < 0# Then ElapsedMs = ElapsedMs + 86400000#
+End Function
+
+Private Sub PQTimerLog(ByVal sectionName As String, ByVal startMs As Double)
+    If PQ_DEBUG_TIMING Then Debug.Print MODULE_NAME & " " & sectionName & ": " & _
+        Format$(ElapsedMs(startMs, NowMs()), "0") & " ms"
+End Sub
+
 ' Query execution owns one temporary workbook and attempts to close it once.
 Private Sub ReadPdfCore( _
     ByVal cleanPath As String, ByVal includeTables As Boolean, _
     ByVal maxRows As Long, ByVal maxCols As Long, ByVal maxCells As Double, _
-    ByRef result As Object)
+    ByRef result As Object, ByVal buildFullText As Boolean)
 
     Dim rawData As Variant
     Dim number As Long, source As String, description As String
     Dim code As String, message As String
-    If Not ExecutePdfPowerQuery(cleanPath, includeTables, maxRows, maxCols, maxCells, rawData) Then Exit Sub
+    Dim t As Double, queryOK As Boolean
+    If PQ_DEBUG_TIMING Then t = NowMs()
+    queryOK = ExecutePdfPowerQuery(cleanPath, includeTables, maxRows, maxCols, maxCells, rawData)
+    PQTimerLog "ExecutePdfPowerQuery", t
+    If Not queryOK Then Exit Sub
     If mSeverity >= 2 Then Exit Sub
     On Error GoTo Failed
     PQSetStage "PARSE_DATA"
     PQCheckCancel
-    ParsePowerQueryData rawData, result, maxRows, maxCols, maxCells
+    If PQ_DEBUG_TIMING Then t = NowMs()
+    ParsePowerQueryData rawData, result, maxRows, maxCols, maxCells, buildFullText
+    PQTimerLog "ParsePowerQueryData", t
     Exit Sub
 Failed:
     number = Err.Number: source = Err.Source: description = Err.Description
@@ -866,7 +902,7 @@ Invalid:
 End Function
 
 Private Function ValidatePdfFilePath(ByRef cleanPath As String, ByRef outCode As String, ByRef outMsg As String) As Boolean
-    Dim absolutePath As Boolean
+    Dim absolutePath As Boolean, fso As Object
     Dim serverEnd As Long, shareEnd As Long
     Dim number As Long, source As String, description As String
     On Error GoTo InvalidPath
@@ -903,13 +939,14 @@ Private Function ValidatePdfFilePath(ByRef cleanPath As String, ByRef outCode As
         outMsg = "ドライブ文字で始まる絶対パス、またはサーバー名・共有名を含む標準UNCパスを指定してください。"
         Exit Function
     End If
-    cleanPath = GetFso().GetAbsolutePathName(cleanPath)
-    If StrComp(GetFso().GetExtensionName(cleanPath), "pdf", vbTextCompare) <> 0 Then
+    Set fso = GetFso()
+    cleanPath = fso.GetAbsolutePathName(cleanPath)
+    If StrComp(fso.GetExtensionName(cleanPath), "pdf", vbTextCompare) <> 0 Then
         outCode = "INVALID_EXTENSION"
         outMsg = "PDFファイル（.pdf）を指定してください: " & cleanPath
         Exit Function
     End If
-    If Not FileExistsUnicode(cleanPath) Then
+    If Not fso.FileExists(cleanPath) Then
         outCode = "FILE_NOT_FOUND"
         outMsg = "PDFファイルが見つかりません: " & cleanPath
         Exit Function
@@ -925,11 +962,6 @@ InvalidPath:
         outMsg = "PDFファイルのパスを確認できませんでした (" & CStr(number) & "): " & description
     End If
     PQRecordFailure outCode, outMsg, "VALIDATE_PATH", number, source, description
-End Function
-
-Private Function FileExistsUnicode(ByVal filePath As String) As Boolean
-    ' The caller records any native failure; an exception is not a missing file.
-    FileExistsUnicode = GetFso().FileExists(filePath)
 End Function
 
 Private Function IsWorksheetFormulaCall() As Boolean
@@ -1074,7 +1106,13 @@ Private Function BuildPdfMCode( _
     m = m & "    MaxCellUnits = " & CStr(EXCEL_MAX_CELL_CHARS) & "," & vbCrLf
     m = m & "    Reject = (code as text, detail as text) => error Error.Record(code, ""PDFPQ:"" & code & "": "" & detail, null)," & vbCrLf
     m = m & "    CellText = (v as any) as text => try (if v = null then """" else Text.From(v)) otherwise Reject(""INVALID_PQ_DATA"", ""PDF cell contains an unreadable value"")," & vbCrLf
-    m = m & "    UnitLength = (s as text) as number => Binary.Length(Text.ToBinary(s, TextEncoding.Unicode, false)) / 2," & vbCrLf
+    If PQ_USE_TEXT_LENGTH Then
+        ' UTF-16 の単位数を維持する。補助文字を1文字と数える環境では従来方式を使う。
+        m = m & "    UnitLength = if (try Text.Length(Character.FromNumber(128512)) otherwise 0) = 2 then Text.Length" & vbCrLf
+        m = m & "        else ((s as text) as number => Binary.Length(Text.ToBinary(s, TextEncoding.Unicode, false)) / 2)," & vbCrLf
+    Else
+        m = m & "    UnitLength = (s as text) as number => Binary.Length(Text.ToBinary(s, TextEncoding.Unicode, false)) / 2," & vbCrLf
+    End If
     m = m & "    Normalize = (item as record) as record =>" & vbCrLf
     m = m & "        let" & vbCrLf
     m = m & "            kind = Text.From(item[Kind])," & vbCrLf
@@ -1082,14 +1120,20 @@ Private Function BuildPdfMCode( _
     m = m & "            itemName = try CellText(item[Name]) otherwise Reject(""INVALID_PQ_DATA"", ""PDF item Name contains an unreadable value"")," & vbCrLf
     m = m & "            itemId = if originalId <> """" then originalId else if itemName <> """" then itemName else Reject(""INVALID_PQ_SCHEMA"", ""Missing PDF item identity"")," & vbCrLf
     m = m & "            sourceTable = if (try Value.Is(item[Data], type table) otherwise false) then item[Data] else Reject(""INVALID_PQ_SCHEMA"", ""PDF Data is not a table"")," & vbCrLf
-    m = m & "            width = Table.ColumnCount(sourceTable)," & vbCrLf
-    m = m & "            count = Table.RowCount(sourceTable)," & vbCrLf
+    m = m & "            width = Int64.From(Table.ColumnCount(sourceTable))," & vbCrLf
+    m = m & "            rawRows = List.Buffer(List.FirstN(Table.ToRows(sourceTable), MaxRows + 1))," & vbCrLf
+    m = m & "            count = List.Count(rawRows)," & vbCrLf
     m = m & "            outputCount = if count = 0 then 1 else count," & vbCrLf
-    m = m & "            rows = List.Buffer(List.Transform(Table.ToRows(sourceTable), (row) => List.Buffer(List.Transform(List.Positions(row), (i) => try CellText(row{i}) otherwise Reject(""INVALID_PQ_DATA"", ""PDF cell contains an unreadable value"")))))," & vbCrLf
-    m = m & "            tooLong = UnitLength(itemId) > MaxCellUnits or UnitLength(itemName) > MaxCellUnits or" & vbCrLf
-    m = m & "                List.AnyTrue(List.Transform(rows, (row) => List.AnyTrue(List.Transform(row, (s) => UnitLength(s) > MaxCellUnits))))," & vbCrLf
-    m = m & "            textUnits = (UnitLength(itemId) + UnitLength(itemName)) * outputCount +" & vbCrLf
-    m = m & "                List.Sum({0} & List.Transform(rows, (row) => List.Sum({0} & List.Transform(row, UnitLength))))" & vbCrLf
+    m = m & "            colIdx = if width = 0 then {} else List.Buffer({0 .. width - 1})," & vbCrLf
+    m = m & "            rows = List.Buffer(List.Transform(rawRows, (row) => List.Buffer(List.Transform(colIdx, (i) => try CellText(row{i}) otherwise Reject(""INVALID_PQ_DATA"", ""PDF cell contains an unreadable value"")))))," & vbCrLf
+    m = m & "            hasCells = width > 0 and count > 0," & vbCrLf
+    m = m & "            rowLens = if hasCells then List.Buffer(List.Transform(rows, (row) => List.Buffer(List.Transform(row, UnitLength)))) else {}," & vbCrLf
+    m = m & "            idLen = UnitLength(itemId)," & vbCrLf
+    m = m & "            nameLen = UnitLength(itemName)," & vbCrLf
+    m = m & "            maxCellLen = if hasCells then List.Max(List.Transform(rowLens, List.Max)) else 0," & vbCrLf
+    m = m & "            tooLong = idLen > MaxCellUnits or nameLen > MaxCellUnits or maxCellLen > MaxCellUnits," & vbCrLf
+    m = m & "            textUnits = (idLen + nameLen) * outputCount +" & vbCrLf
+    m = m & "                (if hasCells then List.Sum(List.Transform(rowLens, List.Sum)) else 0)" & vbCrLf
     m = m & "        in" & vbCrLf
     m = m & "            [Kind = kind, Id = itemId, Name = itemName, Width = width, OutputCount = outputCount, Rows = rows, TooLong = tooLong, TextUnits = textUnits]," & vbCrLf
     m = m & "    Items = List.Buffer(List.Transform(Table.ToRecords(SelectedRows), Normalize))," & vbCrLf
@@ -1106,14 +1150,14 @@ Private Function BuildPdfMCode( _
     m = m & "    Prefix = (s as text) as text => if s = """" then """" else ""|"" & s," & vbCrLf
     m = m & "    OutputRows = List.Combine(List.Transform(SizeChecked, (item) =>" & vbCrLf
     m = m & "        let" & vbCrLf
-    m = m & "            rows = if List.IsEmpty(item[Rows]) then {List.Repeat({""""}, item[Width])} else item[Rows]" & vbCrLf
+    m = m & "            rows = if List.IsEmpty(item[Rows]) then {List.Repeat({""""}, item[Width])} else item[Rows]," & vbCrLf
+    m = m & "            head = {item[Kind], Prefix(item[Id]), Prefix(item[Name]), item[Width]}," & vbCrLf
+    m = m & "            pad = List.Repeat({""""}, MaxWidth - item[Width])" & vbCrLf
     m = m & "        in" & vbCrLf
-    m = m & "            List.Transform(rows, (row) =>" & vbCrLf
-    m = m & "                {item[Kind], Prefix(item[Id]), Prefix(item[Name]), item[Width]} &" & vbCrLf
-    m = m & "                List.Transform(row, Prefix) & List.Repeat({""""}, MaxWidth - item[Width]))))," & vbCrLf
-    m = m & "    Output = #table(ColumnNames, OutputRows)," & vbCrLf
+    m = m & "            List.Transform(rows, (row) => head & List.Transform(row, Prefix) & pad)))," & vbCrLf
     m = m & "    TypePairs = {{""__PQ_Kind"", type text}, {""__PQ_Id"", type text}, {""__PQ_Name"", type text}, {""__PQ_Width"", Int64.Type}} & List.Transform(DataNames, each {_, type text})," & vbCrLf
-    m = m & "    Typed = Table.TransformColumnTypes(Output, TypePairs)" & vbCrLf
+    m = m & "    EmptyTyped = Table.TransformColumnTypes(#table(ColumnNames, {}), TypePairs)," & vbCrLf
+    m = m & "    Typed = #table(Value.Type(EmptyTyped), OutputRows)" & vbCrLf
     m = m & "in" & vbCrLf
     m = m & "    Typed" & vbCrLf
 
@@ -1127,7 +1171,8 @@ End Function
 ' ==============================================================================
 Private Sub ParsePowerQueryData( _
     ByRef rawPqData As Variant, ByRef result As Object, _
-    ByVal maxRows As Long, ByVal maxCols As Long, ByVal maxCells As Double)
+    ByVal maxRows As Long, ByVal maxCols As Long, ByVal maxCells As Double, _
+    Optional ByVal buildFullText As Boolean = True)
     Dim totalRows As Long
     Dim totalCols As Long
     Dim dataColCount As Long
@@ -1169,7 +1214,7 @@ Private Sub ParsePowerQueryData( _
     Dim partCount As Long
     Dim previousPageId As String
     Dim parsedText As String
-    Dim anyPageText As Boolean
+    Dim anyPageText As Boolean, needText As Boolean
 
     If IsEmpty(rawPqData) Then
         FailResult result, "NO_TEXT_EXTRACTED", "PDFから文字や表を抽出できませんでした（画像PDFまたは空のPDFの可能性があります）。"
@@ -1212,6 +1257,7 @@ Private Sub ParsePowerQueryData( _
             RaiseReaderError "INVALID_PQ_SCHEMA", "PDF項目の種類がPage/Tableと一致しません。"
         End If
         idStr = PqReadCell(rawPqData(r, 2))
+        rawPqData(r, 2) = idStr
         nameStr = PqReadCell(rawPqData(r, 3))
         If Len(idStr) = 0 Then
             RaiseReaderError "INVALID_PQ_SCHEMA", "PDF項目の識別子が空です。"
@@ -1240,6 +1286,7 @@ Private Sub ParsePowerQueryData( _
             If itemWidth > maxPageWidth Then maxPageWidth = itemWidth
             pageRowCount = pageRowCount + 1
             pageRows(pageRowCount) = r
+            needText = Not anyPageText
         Else
             If tableGroups.Exists(idStr) Then
                 If CLng(tableWidths(idStr)) <> itemWidth Or CStr(tableNames(idStr)) <> nameStr Then
@@ -1254,19 +1301,20 @@ Private Sub ParsePowerQueryData( _
                 tableOrder.Add idStr
             End If
             tableGroups(idStr).Add r
+            needText = Not CBool(tableHasText(idStr))
         End If
 
         For c = 1 To dataColCount
             cellText = PqReadCell(rawPqData(r, 4 + c))
+            rawPqData(r, 4 + c) = cellText
             If c > itemWidth And Len(cellText) > 0 Then
                 RaiseReaderError "INVALID_PQ_SCHEMA", "宣言された列数の外側にPDFデータが含まれています。"
             End If
             textUnits = textUnits + Len(cellText)
-            If PqHasText(cellText) Then
-                If kindStr = "Page" Then
-                    anyPageText = True
-                Else
-                    tableHasText(idStr) = True
+            If needText Then
+                If PqHasText(cellText) Then
+                    If kindStr = "Page" Then anyPageText = True Else tableHasText(idStr) = True
+                    needText = False
                 End If
             End If
         Next c
@@ -1292,7 +1340,7 @@ Private Sub ParsePowerQueryData( _
                 If (outRow And &HFF&) = 0 Then PQCheckCancel
                 rowIdx = CLng(itemRow)
                 For c = 1 To itemWidth
-                    tableData(outRow, c) = PqReadCell(rawPqData(rowIdx, 4 + c))
+                    tableData(outRow, c) = rawPqData(rowIdx, 4 + c)
                 Next c
             Next itemRow
             tablesCol.Add tableData
@@ -1307,25 +1355,31 @@ Private Sub ParsePowerQueryData( _
 
     If pageRowCount > 0 Then
         ReDim rawRows(1 To pageRowCount, 1 To (1 + maxPageWidth))
-        ReDim textLines(1 To pageRowCount * 2)
-        If maxPageWidth > 0 Then ReDim lineParts(1 To maxPageWidth)
+        If buildFullText Then
+            ReDim textLines(1 To pageRowCount * 2)
+            If maxPageWidth > 0 Then ReDim lineParts(1 To maxPageWidth)
+        End If
         For outRow = 1 To pageRowCount
             If (outRow And &HFF&) = 0 Then PQCheckCancel
             rowIdx = pageRows(outRow)
-            idStr = PqReadCell(rawPqData(rowIdx, 2))
+            idStr = CStr(rawPqData(rowIdx, 2))
             rawRows(outRow, 1) = CLng(pageIds(idStr))
-            If outRow > 1 And idStr <> previousPageId Then
-                lineCount = lineCount + 1
-                textLines(lineCount) = ""
+            If buildFullText Then
+                If outRow > 1 And idStr <> previousPageId Then
+                    lineCount = lineCount + 1
+                    textLines(lineCount) = ""
+                End If
+                previousPageId = idStr
+                partCount = 0
             End If
-            previousPageId = idStr
-            partCount = 0
             For c = 1 To maxPageWidth
-                cellText = PqReadCell(rawPqData(rowIdx, 4 + c))
+                cellText = CStr(rawPqData(rowIdx, 4 + c))
                 rawRows(outRow, 1 + c) = cellText
-                If PqHasText(cellText) Then
-                    partCount = partCount + 1
-                    lineParts(partCount) = cellText
+                If buildFullText Then
+                    If PqHasText(cellText) Then
+                        partCount = partCount + 1
+                        lineParts(partCount) = cellText
+                    End If
                 End If
             Next c
             If partCount > 0 Then
@@ -1339,6 +1393,7 @@ Private Sub ParsePowerQueryData( _
         End If
     End If
 
+    Erase rawPqData
     If Not anyPageText And tablesCol.Count = 0 Then
         FailResult result, "NO_TEXT_EXTRACTED", "PDFから文字や表を抽出できませんでした（画像PDFまたは空のPDFの可能性があります）。"
         Exit Sub
@@ -1417,22 +1472,25 @@ Private Function PqReadCell(ByVal value As Variant) As String
     PqReadCell = s
 End Function
 
-Private Function PqHasText(ByVal s As String) As Boolean
-    Dim i As Long
-    Dim charCode As Long
-    For i = 1 To Len(s)
-        charCode = AscW(Mid$(s, i, 1))
+Private Function PqHasText(ByRef s As String) As Boolean
+    Dim i As Long, n As Long, charCode As Long
+    n = Len(s)
+    If n = 0 Then Exit Function
+    i = 1: charCode = AscW(s)
+    Do
         Select Case charCode
-            Case 9, 10, 11, 12, 13, 32, 160, 12288
-                ' 空白だけの行や表を読み取り成功にしない。
+            Case 9 To 13, 32, 160, 12288
+                i = i + 1
+                If i > n Then Exit Function
+                charCode = AscW(Mid$(s, i, 1))
             Case Else
                 PqHasText = True
                 Exit Function
         End Select
-    Next i
+    Loop
 End Function
 ' Output owns the A1-based rectangle recorded by the PQP1 tag, including headings.
-' Only values and ownership metadata are restored. User formatting and formulas are not retained.
+' Snapshots keep prior values, number formats, merges, dimensions and ownership. Formulas are backed up as values.
 Private Function ValidateTargetWorkbookForWrite( _
     ByVal wb As Workbook, ByVal showText As Boolean, ByVal showLayout As Boolean, _
     ByRef outCode As String, ByRef outMsg As String) As Boolean
@@ -1473,11 +1531,14 @@ Private Sub WriteResultToWorkbook( _
     Dim code As String, message As String, recovery As String
     Dim number As Long, source As String, description As String
     Dim critical As Boolean, changed As Boolean, rollbackFailed As Boolean
-    Dim i As Long, closed As Boolean
+    Dim i As Long, closed As Boolean, t As Double
     On Error GoTo Failed
     mCommitState = "UNTOUCHED"
+    If PQ_DEBUG_TIMING Then t = NowMs()
     Set plan = PQBuildOutputPlan(result)
+    PQTimerLog "PQBuildOutputPlan", t
     PQCheckCancel
+    ' Staging may yield. Re-read ownership, the expansion ranges and protection before committing.
     If Not ValidateTargetWorkbookForWrite(targetWb, showText, showLayout, code, message) Then RaiseReaderError code, message
     Set snapshots = New Collection
     snapshots.Add PQOutputSnapshot(targetWb, SHEET_NAME_TEXT, "TEXT", CLng(plan("TextLast")), 4)
@@ -1488,18 +1549,31 @@ Private Sub WriteResultToWorkbook( _
     ' No yield occurs after this point until writing, rollback, and backup cleanup finish.
     critical = True
     PQBeginCritical
+    If PQ_DEBUG_TIMING Then t = NowMs()
     For Each snap In snapshots
-        PQBackupOutput snap, backup
+        PQCaptureOutput snap, backup
     Next
+    PQTimerLog "PQCaptureOutput", t
     PQSetStage "WRITE_OUTPUT"
+    If PQ_DEBUG_TIMING Then t = NowMs()
     For Each snap In snapshots
-        PQWriteOutput targetWb, snap, plan
+        PQPublishBody targetWb, snap, plan
     Next
-    mCommitState = "PUBLISHED"
+    PQTimerLog "PQPublishBody", t
     Set wsText = snapshots(1)("Sheet")
     Set wsLayout = snapshots(2)("Sheet")
+    If PQ_DEBUG_TIMING Then t = NowMs()
+    PQVerifyPlannedOutput wsText, plan, False
+    PQVerifyPlannedOutput wsLayout, plan, True
+    PQTimerLog "VerifyPublished", t
+    mCommitState = "PUBLISHED"
+    ' Apply cosmetic styles on the actual sheet so AutoFit uses its own font metrics and visible columns.
+    If PQ_DEBUG_TIMING Then t = NowMs()
     PQStyleOutput wsText, plan, False
+    PQTimerLog "StyleText", t
+    If PQ_DEBUG_TIMING Then t = NowMs()
     PQStyleOutput wsLayout, plan, True
+    PQTimerLog "StyleLayout", t
     PQApplyOutputVisibility wsText, wsLayout, showText, showLayout
     If CBool(snapshots(1)("Created")) Then PQConfigureOutputView wsText
     If CBool(snapshots(2)("Created")) Then PQConfigureOutputView wsLayout
@@ -1631,28 +1705,75 @@ Private Sub PQCheckOutputBoundary( _
     Next
 End Sub
 
-Private Sub PQBackupOutput(ByVal snap As Object, ByRef backup As Workbook)
-    Dim ws As Worksheet, saved As Worksheet, values As Variant, area As Range
+Private Sub PQCaptureOutput(ByVal snap As Object, ByRef backup As Workbook)
+    Dim ws As Worksheet, saved As Worksheet
     Set ws = snap("Sheet")
     If ws Is Nothing Then Exit Sub
+    PQCaptureDimensions ws, snap
     If backup Is Nothing Then
         Set backup = Application.Workbooks.Add(xlWBATWorksheet)
         Set saved = backup.Worksheets(1)
     Else
         Set saved = backup.Worksheets.Add(After:=backup.Worksheets(backup.Worksheets.Count))
     End If
+    If backup.Date1904 <> ws.Parent.Date1904 Then backup.Date1904 = ws.Parent.Date1904
     saved.Name = CStr(snap("Name"))
     Set snap("Backup") = saved
-    values = ws.Range("A1").Resize(CLng(snap("OldLast")), CLng(snap("OldCols"))).Value2
-    PQProtectOutputValues values
-    Set area = saved.Range("A1").Resize(CLng(snap("OldLast")), CLng(snap("OldCols")))
-    area.NumberFormat = "@": area.Value2 = values
-    PQAssertNoOutputFormula area
+    PQTransferSnapshot ws, saved, snap, True
     saved.CustomProperties.Add Name:="PdfReaderPQBackupTarget", Value:=ws.Parent.Name & "!" & ws.Name
     saved.CustomProperties.Add Name:="PdfReaderPQBackupTag", Value:=CStr(snap("OldTag"))
 End Sub
 
-Private Sub PQWriteOutput(ByVal wb As Workbook, ByVal snap As Object, ByVal plan As Object)
+Private Sub PQTransferSnapshot(ByVal original As Worksheet, ByVal dest As Worksheet, ByVal snap As Object, ByVal capturing As Boolean)
+    Dim areas As Collection, area As Range
+    Dim oldLast As Long, oldCols As Long, newLast As Long, newCols As Long
+    Dim splitAtMerges As Boolean, plainCopy As Boolean
+    oldLast = CLng(snap("OldLast")): oldCols = CLng(snap("OldCols"))
+    newLast = CLng(snap("NewLast")): newCols = CLng(snap("NewCols"))
+    Set areas = New Collection
+    If oldLast >= newLast And oldCols >= newCols Then
+        areas.Add original.Cells(1, 1).Resize(oldLast, oldCols)
+    ElseIf newLast >= oldLast And newCols >= oldCols Then
+        areas.Add original.Cells(1, 1).Resize(newLast, newCols)
+    Else
+        ' An L-shaped union has an unowned corner. Copy only the two owned rectangles.
+        Set areas = PQRangeDifference(original, newLast, newCols, oldLast, oldCols)
+        areas.Add original.Cells(1, 1).Resize(oldLast, oldCols)
+        splitAtMerges = True
+    End If
+    ' Direct Range.Copy is safe for plain cells. Never let it copy a worksheet object.
+    plainCopy = (original.Shapes.Count = 0)
+    For Each area In areas
+        dest.Range(area.Address).UnMerge
+    Next
+    For Each area In areas
+        PQSnapshotArea area, dest, splitAtMerges, plainCopy
+    Next
+    For Each area In areas
+        PQVerifyCopiedArea area, dest.Range(area.Address), capturing
+    Next
+End Sub
+
+Private Function PQRenderPlannedCells(ByVal ws As Worksheet, ByVal plan As Object, ByVal isLayout As Boolean) As Range
+    Dim area As Range, row As Variant, mergedRows As Object
+    If isLayout Then
+        Set area = ws.Cells(1, 1).Resize(CLng(plan("LayoutLast")), CLng(plan("LayoutCols")))
+        area.NumberFormat = "@": area.Value2 = plan("LayoutData")
+        For Each row In Array(4, 5, 6, 8)
+            ws.Cells(CLng(row), 1).Resize(1, 8).Merge
+        Next
+        Set mergedRows = plan("MergedRows")
+        For Each row In mergedRows.Keys
+            ws.Cells(CLng(row), 1).Resize(1, CLng(mergedRows(row))).Merge
+        Next
+    Else
+        Set area = ws.Cells(1, 1).Resize(CLng(plan("TextLast")), 4)
+        area.NumberFormat = "@": area.Value2 = plan("TextData")
+    End If
+    Set PQRenderPlannedCells = area
+End Function
+
+Private Sub PQPublishBody(ByVal wb As Workbook, ByVal snap As Object, ByVal plan As Object)
     Dim ws As Worksheet, area As Range, oldLast As Long, oldCols As Long, newLast As Long, newCols As Long
     Set ws = snap("Sheet")
     oldLast = CLng(snap("OldLast")): oldCols = CLng(snap("OldCols"))
@@ -1666,19 +1787,17 @@ Private Sub PQWriteOutput(ByVal wb As Workbook, ByVal snap As Object, ByVal plan
     If oldLast > 0 Then ws.Range("A1").Resize(oldLast, oldCols).UnMerge
     Set area = ws.Range("A1").Resize(newLast, newCols)
     area.UnMerge
-    area.NumberFormat = "@"
-    If CStr(snap("Role")) = "TEXT" Then area.Value2 = plan("TextData") Else area.Value2 = plan("LayoutData")
+    Set area = PQRenderPlannedCells(ws, plan, CStr(snap("Role")) = "LAYOUT")
     If oldLast > 0 Then
         For Each area In PQRangeDifference(ws, oldLast, oldCols, newLast, newCols)
             area.Clear
         Next
     End If
-    PQAssertNoOutputFormula ws.Range("A1").Resize(newLast, newCols)
     PQSetOutputTag ws, PQ_OUTPUT_TAG & "|" & CStr(snap("Role")) & "|" & CStr(newLast) & "|" & CStr(newCols)
 End Sub
 
 Private Function PQRestoreOutput(ByVal snap As Object, ByVal wb As Workbook) As Boolean
-    Dim ws As Worksheet, saved As Worksheet, area As Range, values As Variant, sh As Object
+    Dim ws As Worksheet, saved As Worksheet, area As Range, sh As Object
     Dim oldLast As Long, oldCols As Long, newLast As Long, newCols As Long
     Dim number As Long, source As String, description As String, deletedName As String
     On Error GoTo Failed
@@ -1694,16 +1813,11 @@ Private Function PQRestoreOutput(ByVal snap As Object, ByVal wb As Workbook) As 
         oldLast = CLng(snap("OldLast")): oldCols = CLng(snap("OldCols"))
         newLast = CLng(snap("NewLast")): newCols = CLng(snap("NewCols"))
         Set saved = snap("Backup")
-        values = saved.Range("A1").Resize(oldLast, oldCols).Value2
-        PQProtectOutputValues values
-        ws.Range("A1").Resize(newLast, newCols).UnMerge
-        Set area = ws.Range("A1").Resize(oldLast, oldCols)
-        area.UnMerge: area.NumberFormat = "@": area.Value2 = values
-        PQAssertNoOutputFormula area
+        PQTransferSnapshot saved, ws, snap, False
         For Each area In PQRangeDifference(ws, newLast, newCols, oldLast, oldCols)
-            area.Clear
             If Application.WorksheetFunction.CountA(area) <> 0 Then RaiseReaderError "OUTPUT_ROLLBACK_FAILED", "新しい出力部分の消去を確認できませんでした。"
         Next
+        PQRestoreDimensions ws, snap
         PQSetOutputTag ws, CStr(snap("OldTag"))
     End If
     PQRestoreOutput = True
@@ -1747,9 +1861,277 @@ Private Sub PQSetPlanHeaders(ByRef data As Variant, ByVal result As Object, ByVa
     End If
 End Sub
 
+Private Function PQNoHiddenRows(ByVal ws As Worksheet, ByVal firstRow As Long, ByVal lastRow As Long) As Boolean
+    Dim visible As Range, rowCount As Long
+    On Error GoTo Ambiguous
+    If lastRow < firstRow Then PQNoHiddenRows = True: Exit Function
+    If firstRow = lastRow Then PQNoHiddenRows = Not ws.Rows(firstRow).Hidden: Exit Function
+    rowCount = lastRow - firstRow + 1
+    ' A hidden column A or an indeterminate selection falls back to individual rows.
+    Set visible = ws.Cells(firstRow, 1).Resize(rowCount, 1).SpecialCells(xlCellTypeVisible)
+    If Not visible Is Nothing Then PQNoHiddenRows = (visible.CountLarge = rowCount)
+    Exit Function
+Ambiguous:
+    If Err.Number = 18 Then Err.Raise Err.Number, Err.Source, Err.Description
+End Function
+
+Private Function PQUniformRowHeight(ByVal rowRange As Range, ByRef height As Double) As Boolean
+    Dim value As Variant, standard As Variant
+    On Error GoTo Ambiguous
+    ' RowHeight alone may report the first row of a mixed-height range.
+    value = rowRange.RowHeight
+    If IsNull(value) Or IsEmpty(value) Then Exit Function
+    standard = rowRange.UseStandardHeight
+    If VarType(standard) <> vbBoolean Then Exit Function
+    height = CDbl(value)
+    PQUniformRowHeight = True
+    Exit Function
+Ambiguous:
+    If Err.Number = 18 Then Err.Raise Err.Number, Err.Source, Err.Description
+End Function
+
+Private Sub PQApplyRowHeights(ByVal target As Worksheet, ByVal firstRow As Long, ByVal lastRow As Long, _
+                              ByVal stage As Worksheet, ByVal fixedHeight As Double)
+    Dim r As Long, runStart As Long, height As Double, runHeight As Double
+    Dim allVisible As Boolean, uniform As Boolean
+    If lastRow < firstRow Then Exit Sub
+    allVisible = PQNoHiddenRows(target, firstRow, lastRow)
+    If stage Is Nothing Then
+        uniform = True: height = fixedHeight
+    Else
+        uniform = PQUniformRowHeight(stage.Rows(firstRow).Resize(lastRow - firstRow + 1), height)
+    End If
+    If allVisible And uniform Then
+        target.Rows(firstRow).Resize(lastRow - firstRow + 1).RowHeight = height
+        Exit Sub
+    End If
+    For r = firstRow To lastRow + 1
+        If r > lastRow Then
+            height = -1#
+        Else
+            height = fixedHeight
+            If Not allVisible Then
+                If target.Rows(r).Hidden Then height = -1#
+            End If
+            If height >= 0# Then
+                If Not stage Is Nothing Then height = CDbl(stage.Rows(r).RowHeight)
+            End If
+        End If
+        If runStart > 0 Then
+            If height <> runHeight Then
+                target.Rows(runStart).Resize(r - runStart).RowHeight = runHeight
+                runStart = 0
+            End If
+        End If
+        If height >= 0# And runStart = 0 Then runStart = r: runHeight = height
+        If ((r - firstRow) And &HFFF&) = 0 Then PQCheckCancel
+    Next
+End Sub
+
+Private Sub PQAutoFitVisibleRows(ByVal area As Range)
+    Dim ws As Worksheet, n As Long, r As Long, runStart As Long, visible As Boolean
+    Set ws = area.Worksheet: n = area.Rows.Count
+    If PQNoHiddenRows(ws, area.Row, area.Row + n - 1) Then
+        area.Rows.AutoFit
+        Exit Sub
+    End If
+    For r = 1 To n + 1
+        visible = False
+        If r <= n Then visible = Not ws.Rows(area.Row + r - 1).Hidden
+        If visible Then
+            If runStart = 0 Then runStart = r
+        ElseIf runStart > 0 Then
+            area.Rows(runStart).Resize(r - runStart).Rows.AutoFit
+            runStart = 0
+        End If
+        If (r And &HFFF&) = 0 Then PQCheckCancel
+    Next
+End Sub
+
+Private Sub PQSetMinimumHeight(ByVal ws As Worksheet, ByVal firstRow As Long, ByVal lastRow As Long, ByVal minimum As Double)
+    Dim r As Long, runStart As Long, height As Double, allVisible As Boolean, raiseRow As Boolean
+    Dim first As Long, last As Long, rows As Range, uniform As Boolean
+    If lastRow < firstRow Then Exit Sub
+    allVisible = PQNoHiddenRows(ws, firstRow, lastRow)
+    If allVisible Then
+        Set rows = ws.Rows(firstRow).Resize(lastRow - firstRow + 1)
+        If PQUniformRowHeight(rows, height) Then
+            If height < minimum Then rows.RowHeight = minimum
+            Exit Sub
+        End If
+    End If
+    For first = firstRow To lastRow Step 64
+        last = first + 63
+        If last > lastRow Then last = lastRow
+        uniform = False
+        If allVisible Then
+            Set rows = ws.Rows(first).Resize(last - first + 1)
+            uniform = PQUniformRowHeight(rows, height)
+        End If
+        If uniform Then
+            If height < minimum Then rows.RowHeight = minimum
+        Else
+            For r = first To last + 1
+                raiseRow = False
+                If r <= last Then
+                    If ws.Rows(r).RowHeight < minimum Then
+                        raiseRow = True
+                        If Not allVisible Then raiseRow = Not ws.Rows(r).Hidden
+                    End If
+                End If
+                If raiseRow Then
+                    If runStart = 0 Then runStart = r
+                ElseIf runStart > 0 Then
+                    ws.Rows(runStart).Resize(r - runStart).RowHeight = minimum
+                    runStart = 0
+                End If
+            Next r
+        End If
+        If ((first - firstRow) And &HFFF&) = 0 Then PQCheckCancel
+    Next first
+End Sub
+
+Private Function PQCaptureRowHeights(ByVal ws As Worksheet, ByVal firstRow As Long, ByVal lastRow As Long) As Variant
+    Dim heights() As Double, r As Long, first As Long, last As Long, height As Double
+    Dim allVisible As Boolean, uniform As Boolean
+    ReDim heights(firstRow To lastRow)
+    allVisible = PQNoHiddenRows(ws, firstRow, lastRow)
+    For first = firstRow To lastRow Step 64
+        last = first + 63
+        If last > lastRow Then last = lastRow
+        uniform = False
+        If allVisible Then uniform = PQUniformRowHeight(ws.Rows(first).Resize(last - first + 1), height)
+        For r = first To last
+            If uniform Then
+                heights(r) = height
+            ElseIf allVisible Then
+                heights(r) = ws.Rows(r).RowHeight
+            ElseIf ws.Rows(r).Hidden Then
+                heights(r) = -1#
+            Else
+                heights(r) = ws.Rows(r).RowHeight
+            End If
+        Next r
+        If ((first - firstRow) And &HFFF&) = 0 Then PQCheckCancel
+    Next first
+    PQCaptureRowHeights = heights
+End Function
+
+Private Sub PQCaptureDimensions(ByVal ws As Worksheet, ByVal snap As Object)
+    Dim last As Long, cols As Long, c As Long, height As Double, widths() As Double
+    last = CLng(snap("NewLast")): cols = CLng(snap("NewCols"))
+    If CLng(snap("OldLast")) > last Then last = CLng(snap("OldLast"))
+    If CLng(snap("OldCols")) > cols Then cols = CLng(snap("OldCols"))
+    snap("DimensionLast") = last
+    ' Header heights vary even when the entire body has one height.
+    snap("HeaderHeights") = PQCaptureRowHeights(ws, 1, PQ_OUTPUT_FIRST_ROW - 1)
+    snap("UniformHeight") = -1#
+    If PQNoHiddenRows(ws, PQ_OUTPUT_FIRST_ROW, last) Then
+        If PQUniformRowHeight(ws.Rows(PQ_OUTPUT_FIRST_ROW).Resize(last - PQ_OUTPUT_FIRST_ROW + 1), height) Then _
+            snap("UniformHeight") = height
+    End If
+    If CDbl(snap("UniformHeight")) < 0# Then _
+        snap("Heights") = PQCaptureRowHeights(ws, PQ_OUTPUT_FIRST_ROW, last)
+    ReDim widths(1 To cols)
+    For c = 1 To cols
+        If ws.Columns(c).Hidden Then widths(c) = -1# Else widths(c) = ws.Columns(c).ColumnWidth
+    Next
+    snap("ColumnWidths") = widths
+End Sub
+
+Private Sub PQRestoreRowHeights(ByVal ws As Worksheet, ByRef heights As Variant)
+    Dim r As Long, runStart As Long, height As Double, runHeight As Double
+    For r = LBound(heights) To UBound(heights) + 1
+        height = -1#
+        If r <= UBound(heights) Then
+            height = CDbl(heights(r))
+            If CBool(ws.Rows(r).Hidden) <> (height < 0#) Then ws.Rows(r).Hidden = (height < 0#)
+        End If
+        If runStart > 0 Then
+            If height <> runHeight Then
+                ws.Rows(runStart).Resize(r - runStart).RowHeight = runHeight
+                runStart = 0
+            End If
+        End If
+        If height >= 0# And runStart = 0 Then runStart = r: runHeight = height
+    Next
+    For r = LBound(heights) To UBound(heights)
+        height = CDbl(heights(r))
+        If CBool(ws.Rows(r).Hidden) <> (height < 0#) Then GoTo Mismatch
+        If height >= 0# Then
+            If Abs(CDbl(ws.Rows(r).RowHeight) - height) > 0.01 Then GoTo Mismatch
+        End If
+    Next
+    Exit Sub
+Mismatch:
+    RaiseReaderError "OUTPUT_ROLLBACK_FAILED", "出力値の復元を確認できません: " & ws.Name
+End Sub
+
+Private Sub PQRestoreDimensions(ByVal ws As Worksheet, ByVal snap As Object)
+    Dim last As Long, r As Long, c As Long, height As Double, actual As Double, width As Double
+    Dim widths As Variant, heights As Variant, body As Range
+    last = CLng(snap("DimensionLast")): height = CDbl(snap("UniformHeight"))
+    ' Changing a column width can affect wrapped rows. Restore row heights last.
+    widths = snap("ColumnWidths")
+    For c = 1 To UBound(widths)
+        width = CDbl(widths(c))
+        With ws.Columns(c)
+            If CBool(.Hidden) <> (width < 0#) Then .Hidden = (width < 0#)
+            If width >= 0# Then .ColumnWidth = width
+            If CBool(.Hidden) <> (width < 0#) Then GoTo Mismatch
+            If width >= 0# Then
+                If Abs(CDbl(.ColumnWidth) - width) > 0.001 Then GoTo Mismatch
+            End If
+        End With
+    Next
+    heights = snap("HeaderHeights")
+    PQRestoreRowHeights ws, heights
+    If height < 0# Then
+        heights = snap("Heights")
+        PQRestoreRowHeights ws, heights
+    Else
+        Set body = ws.Rows(PQ_OUTPUT_FIRST_ROW).Resize(last - PQ_OUTPUT_FIRST_ROW + 1)
+        ' A uniform snapshot was recorded only when *all* these rows were visible.
+        If Not PQNoHiddenRows(ws, PQ_OUTPUT_FIRST_ROW, last) Then
+            For r = PQ_OUTPUT_FIRST_ROW To last
+                If ws.Rows(r).Hidden Then ws.Rows(r).Hidden = False
+            Next
+        End If
+        PQApplyRowHeights ws, PQ_OUTPUT_FIRST_ROW, last, Nothing, height
+        If PQNoHiddenRows(ws, PQ_OUTPUT_FIRST_ROW, last) And PQUniformRowHeight(body, actual) Then
+            If Abs(actual - height) > 0.01 Then GoTo Mismatch
+        Else
+            For r = PQ_OUTPUT_FIRST_ROW To last
+                If ws.Rows(r).Hidden Then GoTo Mismatch
+                If Abs(CDbl(ws.Rows(r).RowHeight) - height) > 0.01 Then GoTo Mismatch
+            Next
+        End If
+    End If
+    Exit Sub
+Mismatch:
+    RaiseReaderError "OUTPUT_ROLLBACK_FAILED", "出力値の復元を確認できません: " & ws.Name
+End Sub
+
+Private Sub PQAddStyleArea(ByRef batch As Range, ByVal area As Range)
+    If batch Is Nothing Then
+        Set batch = area
+    Else
+        Set batch = Application.Union(batch, area)
+    End If
+End Sub
+
+Private Sub PQStylePageHeaders(ByVal headers As Range, ByVal setHeight As Boolean)
+    With headers
+        .Interior.Color = RGB(234, 239, 246): .Font.Bold = True
+        .VerticalAlignment = xlCenter
+        If setHeight Then .RowHeight = 24
+    End With
+End Sub
+
 Private Sub PQStyleOutput(ByVal ws As Worksheet, ByVal plan As Object, ByVal isLayout As Boolean)
     Dim last As Long, cols As Long, area As Range, widths As Variant
-    Dim key As Variant, row As Variant, block As Variant, edge As Variant, c As Long, r As Long
+    Dim key As Variant, row As Variant, block As Variant, c As Long, i As Long
+    Dim bodyRanges As Collection, pageHeaders As Collection, batch As Range, allVisible As Boolean
     On Error GoTo Failed
     If isLayout Then
         last = CLng(plan("LayoutLast")): cols = CLng(plan("LayoutCols"))
@@ -1758,59 +2140,79 @@ Private Sub PQStyleOutput(ByVal ws As Worksheet, ByVal plan As Object, ByVal isL
     End If
     Set area = ws.Range("A1").Resize(last, cols)
     With area
-        .Font.Name = "Yu Gothic UI": .Font.Size = 10: .Font.Bold = False
-        .Font.Color = RGB(32, 44, 64): .Interior.Pattern = xlNone
+        With .Font
+            .Name = "Yu Gothic UI": .Size = 10: .Bold = False: .Color = RGB(32, 44, 64)
+        End With
+        .Interior.Pattern = xlNone
         .Borders.LineStyle = xlNone: .HorizontalAlignment = xlLeft
-        .VerticalAlignment = xlTop: .RowHeight = 18: .WrapText = False
+        .VerticalAlignment = xlTop: .WrapText = False
     End With
+    PQApplyRowHeights ws, 1, last, Nothing, 18#
     ws.Tab.Color = RGB(52, 70, 99)
     With ws.Range("A2")
         .Font.Size = 16: .Font.Bold = True: .Font.Color = RGB(38, 54, 80)
     End With
-    ws.Rows(2).RowHeight = 32
+    If Not ws.Rows(2).Hidden Then ws.Rows(2).RowHeight = 32
     With ws.Range("A3").Resize(1, IIf(isLayout, 8, 4)).Borders(xlEdgeBottom)
         .LineStyle = xlContinuous: .Weight = xlThin: .Color = RGB(201, 210, 224)
     End With
     ws.Range("A6").Font.Color = RGB(89, 103, 122)
     If isLayout Then
         widths = plan("Widths")
-        For c = 1 To cols: ws.Columns(c).ColumnWidth = CDbl(widths(c)): Next
-        For Each row In Array(4, 5, 6, 8): ws.Cells(CLng(row), 1).Resize(1, 8).Merge: Next
-        ws.Range("A4:H6").WrapText = True: ws.Range("A4:H6").RowHeight = 34
-        ws.Range("A9").Resize(last - 8, cols).WrapText = True
-        For Each key In plan("MergedRows").Keys
-            ws.Cells(CLng(key), 1).Resize(1, CLng(plan("MergedRows")(key))).Merge
+        For c = 1 To cols
+            If Not ws.Columns(c).Hidden Then ws.Columns(c).ColumnWidth = CDbl(widths(c))
         Next
-        For Each block In plan("BodyRanges")
+        ws.Range("A4:H6").WrapText = True
+        PQApplyRowHeights ws, 4, 6, Nothing, 34#
+        ws.Range("A9").Resize(last - 8, cols).WrapText = True
+        Set bodyRanges = plan("BodyRanges")
+        For i = 1 To bodyRanges.Count
+            block = bodyRanges(i)
             Set area = ws.Cells(CLng(block(0)), 1).Resize(CLng(block(1)) - CLng(block(0)) + 1, CLng(block(2)))
-            For Each edge In Array(xlEdgeLeft, xlEdgeTop, xlEdgeRight, xlEdgeBottom, xlInsideHorizontal, xlInsideVertical)
-                With area.Borders(CLng(edge))
+            PQAddStyleArea batch, area
+            If (i Mod 32) = 0 Or i = bodyRanges.Count Then
+                With batch.Borders
                     .LineStyle = xlContinuous: .Weight = xlThin: .Color = RGB(201, 210, 224)
                 End With
-            Next
-        Next
-        ws.Range("A9").Resize(last - 8, cols).Rows.AutoFit
-        For r = 9 To last
-            If ws.Rows(r).RowHeight < 18 Then ws.Rows(r).RowHeight = 18
-        Next
+                Set batch = Nothing
+            End If
+        Next i
+        PQAutoFitVisibleRows ws.Range("A9").Resize(last - 8, cols)
+        PQSetMinimumHeight ws, PQ_OUTPUT_FIRST_ROW, last, 18#
         For Each key In plan("MergedRows").Keys
-            If ws.Rows(CLng(key)).RowHeight < 24 Then ws.Rows(CLng(key)).RowHeight = 24
-        Next
-        For Each row In plan("PageHeaders")
-            With ws.Cells(CLng(row), 1).Resize(1, cols)
-                .Interior.Color = RGB(234, 239, 246): .Font.Bold = True
-                .VerticalAlignment = xlCenter: .RowHeight = 24
+            With ws.Rows(CLng(key))
+                If Not .Hidden Then
+                    If .RowHeight < 24 Then .RowHeight = 24
+                End If
             End With
         Next
+        Set pageHeaders = plan("PageHeaders")
+        allVisible = PQNoHiddenRows(ws, PQ_OUTPUT_FIRST_ROW, last)
+        For i = 1 To pageHeaders.Count
+            row = pageHeaders(i)
+            Set area = ws.Cells(CLng(row), 1).Resize(1, cols)
+            If allVisible Then
+                PQAddStyleArea batch, area
+                If (i Mod 32) = 0 Or i = pageHeaders.Count Then
+                    PQStylePageHeaders batch, True
+                    Set batch = Nothing
+                End If
+            Else
+                PQStylePageHeaders area, Not ws.Rows(CLng(row)).Hidden
+            End If
+        Next i
     Else
         ws.Range("B9").Resize(last - 8, 2).NumberFormat = "0"
-        ws.Columns(1).ColumnWidth = 90: ws.Columns(2).ColumnWidth = 9
-        ws.Columns(3).ColumnWidth = 10: ws.Columns(4).ColumnWidth = 14
+        widths = Array(90#, 9#, 10#, 14#)
+        For c = 1 To 4
+            If Not ws.Columns(c).Hidden Then ws.Columns(c).ColumnWidth = CDbl(widths(c - 1))
+        Next
         ws.Range("A8:D8").HorizontalAlignment = xlCenter
     End If
     With ws.Range("A8").Resize(1, IIf(isLayout, 8, 4))
         .Interior.Color = RGB(52, 70, 99): .Font.Color = RGB(255, 255, 255)
-        .Font.Bold = True: .RowHeight = 26: .VerticalAlignment = xlCenter
+        .Font.Bold = True: .VerticalAlignment = xlCenter
+        If Not ws.Rows(8).Hidden Then .RowHeight = 26
     End With
     Exit Sub
 Failed:
@@ -1863,15 +2265,17 @@ End Function
 Private Function PQBuildOutputPlan(ByVal result As Object) As Object
     Dim raw As Variant, textData As Variant, layoutData As Variant, plan As Object
     Dim hasText As Object, mergedRows As Object, pageHeaders As Collection
-    Dim bodyRanges As Collection, widths As Variant
+    Dim bodyRanges As Collection, widths() As Double
     Dim parts() As String, r As Long, c As Long, n As Long, dataCols As Long
     Dim page As Long, priorPage As Long, groups As Long, outRow As Long, pageLine As Long
+    Dim w As Double
     Dim groupStart As Long, partCount As Long, s As String, rowText As String, cols As Long, last As Long
     raw = result("RawRows")
     If IsEmpty(raw) Then RaiseReaderError "NO_PAGE_DATA", "ページ単位の文字データがないため、シートへ出力できません。"
     n = UBound(raw, 1): dataCols = UBound(raw, 2) - 1
     If n < 1 Or n > PQ_OUTPUT_MAX_ROWS - 8 Or dataCols < 1 Or dataCols > PQ_OUTPUT_MAX_COLS Then RaiseReaderError "OUTPUT_LIMIT", "シートへ出力できる行・列の範囲を超えています。"
-    cols = Application.Max(8, dataCols)
+    cols = dataCols
+    If cols < 8 Then cols = 8
     Set hasText = CreateObject("Scripting.Dictionary")
     Set mergedRows = CreateObject("Scripting.Dictionary")
     Set pageHeaders = New Collection: Set bodyRanges = New Collection
@@ -1881,10 +2285,16 @@ Private Function PQBuildOutputPlan(ByVal result As Object) As Object
         If page <= 0 Then RaiseReaderError "INVALID_RESULT", "ページ番号が正しくありません。"
         If page <> priorPage Then groups = groups + 1
         priorPage = page
-        If Not hasText.Exists(CStr(page)) Then hasText.Add CStr(page), False
-        For c = 1 To dataCols
-            If PqHasText(SafeStr(raw(r, c + 1))) Then hasText(CStr(page)) = True
-        Next
+        If Not hasText.Exists(page) Then hasText.Add page, False
+        If Not CBool(hasText(page)) Then
+            For c = 1 To dataCols
+                s = SafeStr(raw(r, c + 1))
+                If PqHasText(s) Then
+                    hasText(page) = True
+                    Exit For
+                End If
+            Next
+        End If
         If (r And &HFF&) = 0 Then PQCheckCancel
     Next
     last = 8 + n + groups + (groups - 1) * 2
@@ -1904,31 +2314,35 @@ Private Function PQBuildOutputPlan(ByVal result As Object) As Object
                 outRow = outRow + 2
             End If
             pageHeaders.Add outRow
-            mergedRows.Add CStr(outRow), cols
+            mergedRows.Add outRow, cols
             layoutData(outRow, 1) = "ページ " & CStr(page) & " / 読み取り結果"
             outRow = outRow + 1: groupStart = outRow: pageLine = 0
         End If
         pageLine = pageLine + 1: partCount = 0
         For c = 1 To dataCols
             s = SafeStr(raw(r, c + 1))
-            layoutData(outRow, c) = s
+            If Len(s) > 0 Then layoutData(outRow, c) = s
             If PqHasText(s) Then
                 partCount = partCount + 1: parts(partCount) = s
-                widths(c) = Application.Max(CDbl(widths(c)), Application.Min(60#, CDbl(Len(s)) * 1.5 + 2#))
+                w = CDbl(Len(s)) * 1.5 + 2#
+                If w > 60# Then w = 60#
+                If w > widths(c) Then widths(c) = w
             End If
         Next
         rowText = JoinStringSlice(parts, partCount, COLUMN_JOIN_DELIMITER)
         ' シート文字数を超えるときは黙って切り捨てず、既存結果を保護して中止します。
-        s = FormatCellForSheet(rowText)
+        If Len(rowText) > EXCEL_MAX_CELL_CHARS Then
+            RaiseReaderError "CELL_TEXT_TOO_LONG", "シートへ書く文字列がセル上限を超えています。文字は切り捨てません。"
+        End If
         textData(r + 8, 1) = rowText: textData(r + 8, 2) = page: textData(r + 8, 3) = pageLine
-        If CBool(hasText(CStr(page))) Then
+        If CBool(hasText(page)) Then
             If partCount > 0 Then textData(r + 8, 4) = "取得" Else textData(r + 8, 4) = "空欄"
         Else
             textData(r + 8, 4) = "文字なし"
             If pageLine = 1 Then
                 For c = 1 To cols: layoutData(outRow, c) = Empty: Next
                 layoutData(outRow, 1) = "取得できる文字がありません（画像のみのページなど）。"
-                mergedRows.Add CStr(outRow), cols
+                mergedRows.Add outRow, cols
             End If
         End If
         priorPage = page: outRow = outRow + 1
@@ -2012,3 +2426,327 @@ Private Function PQOutputErrorCode(ByVal number As Long, ByVal source As String)
         PQOutputErrorCode = "SHEET_UPDATE_ERROR"
     End If
 End Function
+
+Private Sub PQSnapshotArea(ByVal area As Range, ByVal dest As Worksheet, ByVal splitAtMerges As Boolean, ByVal plainCopy As Boolean)
+    Dim saved As Range, merged As Range, flag As Variant
+    Dim nr As Long, nc As Long, half As Long
+    If splitAtMerges Then
+        ' A merge can cross the join between the two rectangles of an L-shaped snapshot.
+        ' Split mixed blocks, and copy each such merge once from its original top-left cell.
+        flag = area.MergeCells
+        If IsNull(flag) Then flag = True
+        If CBool(flag) Then
+            nr = area.Rows.Count: nc = area.Columns.Count
+            Set merged = area.Cells(1, 1).MergeArea
+            If merged.Row + merged.Rows.Count >= area.Row + nr And _
+               merged.Column + merged.Columns.Count >= area.Column + nc Then
+                If merged.Row <> area.Row Or merged.Column <> area.Column Then Exit Sub
+                Set area = merged
+            ElseIf nr > 1 Then
+                half = nr \ 2
+                PQSnapshotArea area.Resize(half, nc), dest, True, plainCopy
+                PQSnapshotArea area.Rows(half + 1).Resize(nr - half, nc), dest, True, plainCopy
+                Exit Sub
+            Else
+                half = nc \ 2
+                PQSnapshotArea area.Resize(1, half), dest, True, plainCopy
+                PQSnapshotArea area.Columns(half + 1).Resize(1, nc - half), dest, True, plainCopy
+                Exit Sub
+            End If
+        End If
+    End If
+    Set saved = dest.Range(area.Address)
+    If plainCopy Then
+        flag = area.HasFormula
+        If Not IsNull(flag) Then
+            If Not CBool(flag) Then
+                area.Copy Destination:=saved
+                Exit Sub
+            End If
+        End If
+    End If
+    PQSnapshotValueFormats area, saved
+End Sub
+
+Private Sub PQReadBlockValues(ByVal area As Range, ByRef data As Variant)
+    Dim nr As Long, nc As Long, r As Long, c As Long, scalar As Variant
+    data = area.Value2
+    If IsArray(data) Then Exit Sub
+    nr = area.Rows.Count: nc = area.Columns.Count
+    scalar = data
+    ReDim data(1 To nr, 1 To nc)
+    If nr = 1 And nc = 1 Then
+        data(1, 1) = scalar
+    Else
+        For r = 1 To nr
+            For c = 1 To nc
+                data(r, c) = area.Cells(r, c).Value2
+            Next c
+        Next r
+    End If
+End Sub
+
+Private Sub PQSnapshotValueFormats(ByVal source As Range, ByVal target As Range)
+    Dim data As Variant, number As Long, description As String, origin As String
+    ' Preserve the accepted value-only policy for legacy formulas; never copy shapes.
+    PQReadBlockValues source, data
+    PQProtectOutputValues data
+    target.NumberFormat = "@"
+    target.Value2 = data
+    PQMirrorSnapshotMerges source, target.Worksheet
+    On Error GoTo CopyFailed
+    source.Copy
+    target.PasteSpecial Paste:=xlPasteFormats
+    Application.CutCopyMode = False
+    Exit Sub
+CopyFailed:
+    number = Err.Number: origin = Err.Source: description = Err.Description
+    On Error Resume Next
+    Application.CutCopyMode = False
+    On Error GoTo 0
+    Err.Raise number, origin, description
+End Sub
+
+Private Sub PQMirrorSnapshotMerges(ByVal area As Range, ByVal dest As Worksheet)
+    Dim flag As Variant, merged As Range, first As Range
+    Dim nr As Long, nc As Long, half As Long
+    flag = area.MergeCells
+    If Not IsNull(flag) Then
+        If Not CBool(flag) Then Exit Sub
+    End If
+    Set merged = area.Cells(1, 1).MergeArea
+    nr = area.Rows.Count: nc = area.Columns.Count
+    If merged.Row + merged.Rows.Count >= area.Row + nr And _
+       merged.Column + merged.Columns.Count >= area.Column + nc Then
+        If merged.Row = area.Row And merged.Column = area.Column Then
+            Set first = dest.Cells(merged.Row, merged.Column)
+            If first.MergeArea.Address <> merged.Address Then dest.Range(merged.Address).Merge
+        End If
+    ElseIf nr > 1 Then
+        half = nr \ 2
+        PQMirrorSnapshotMerges area.Resize(half, nc), dest
+        PQMirrorSnapshotMerges area.Rows(half + 1).Resize(nr - half, nc), dest
+    Else
+        half = nc \ 2
+        PQMirrorSnapshotMerges area.Resize(1, half), dest
+        PQMirrorSnapshotMerges area.Columns(half + 1).Resize(1, nc - half), dest
+    End If
+End Sub
+
+Private Function PQSameCellValue(ByVal a As Variant, ByVal b As Variant) As Boolean
+    If IsEmpty(a) Or IsEmpty(b) Then
+        If IsError(a) Or IsError(b) Or IsNull(a) Or IsNull(b) Then Exit Function
+        PQSameCellValue = (Len(CStr(a)) = 0 And Len(CStr(b)) = 0)
+    ElseIf IsError(a) Or IsError(b) Then
+        If IsError(a) And IsError(b) Then PQSameCellValue = (CStr(a) = CStr(b))
+    ElseIf IsNull(a) Or IsNull(b) Then
+        PQSameCellValue = IsNull(a) And IsNull(b)
+    ElseIf VarType(a) = vbString Or VarType(b) = vbString Then
+        If VarType(a) = vbString And VarType(b) = vbString Then
+            PQSameCellValue = (StrComp(CStr(a), CStr(b), vbBinaryCompare) = 0)
+        End If
+    Else
+        PQSameCellValue = (a = b)
+    End If
+End Function
+
+Private Function PQMatchesPlannedCell(ByRef wanted As Variant, ByRef actual As Variant) As Boolean
+    Dim wLen As Long
+    If IsEmpty(wanted) And IsEmpty(actual) Then
+        PQMatchesPlannedCell = True
+        Exit Function
+    End If
+    If VarType(wanted) = vbString Then
+        wLen = Len(wanted)
+        If wLen >= 2 Then
+            If AscW(wanted) = 39 Then
+                If VarType(actual) <> vbString Then Exit Function
+                If Len(actual) <> wLen - 1 Then Exit Function
+                PQMatchesPlannedCell = (InStr(2, CStr(wanted), CStr(actual), vbBinaryCompare) = 2)
+                Exit Function
+            End If
+        End If
+    End If
+    PQMatchesPlannedCell = PQSameCellValue(wanted, actual)
+End Function
+
+Private Sub PQVerifyPlannedOutput(ByVal ws As Worksheet, ByVal plan As Object, ByVal isLayout As Boolean)
+    Dim expected As Variant, actual As Variant, key As Variant
+    Dim area As Range, chunk As Range, merged As Range, mergedRows As Object
+    Dim first As Long, count As Long, rowsN As Long, cols As Long, r As Long, c As Long
+    Dim width As Long, runStart As Long, mergedWidth() As Long
+
+    If isLayout Then
+        expected = plan("LayoutData")
+        Set mergedRows = plan("MergedRows")
+    Else
+        expected = plan("TextData")
+    End If
+    rowsN = UBound(expected, 1): cols = UBound(expected, 2)
+    If isLayout Then
+        ReDim mergedWidth(1 To rowsN)
+        For Each key In Array(4, 5, 6, 8)
+            mergedWidth(CLng(key)) = 8
+        Next
+        For Each key In mergedRows.Keys
+            mergedWidth(CLng(key)) = CLng(mergedRows(key))
+        Next
+    End If
+    Set area = ws.Cells(1, 1).Resize(rowsN, cols)
+    PQAssertNoOutputFormula area
+    ' Keep the worksheet readback bounded even on 32-bit Excel.
+    For first = 1 To rowsN Step 4096
+        count = rowsN - first + 1
+        If count > 4096 Then count = 4096
+        Set chunk = area.Cells(first, 1).Resize(count, cols)
+        PQReadBlockValues chunk, actual
+        For r = 1 To count
+            For c = 1 To cols
+                If Not PQMatchesPlannedCell(expected(first + r - 1, c), actual(r, c)) Then
+                    RaiseReaderError "OUTPUT_VERIFY_FAILED", "シートの文字・数値を照合できません: " & ws.Name & "!" & chunk.Cells(r, c).Address(False, False)
+                End If
+            Next c
+        Next r
+        PQCheckCancel
+    Next first
+
+    If Not isLayout Then
+        PQVerifyUnmerged area
+        Exit Sub
+    End If
+    For r = 1 To rowsN + 1
+        width = 0
+        If r <= rowsN Then width = mergedWidth(r)
+        If r > rowsN Or width > 0 Then
+            If runStart > 0 Then
+                PQVerifyUnmerged area.Cells(runStart, 1).Resize(r - runStart, cols)
+                runStart = 0
+            End If
+            If width > 0 Then
+                Set merged = area.Cells(r, 1).MergeArea
+                If merged.Row <> r Or merged.Column <> 1 Or _
+                   merged.Rows.Count <> 1 Or merged.Columns.Count <> width Then
+                    RaiseReaderError "OUTPUT_VERIFY_FAILED", "ページ見出しの範囲を照合できません。"
+                End If
+                If width < cols Then PQVerifyUnmerged area.Cells(r, width + 1).Resize(1, cols - width)
+            End If
+        ElseIf runStart = 0 Then
+            runStart = r
+        End If
+    Next r
+End Sub
+
+Private Sub PQVerifyUnmerged(ByVal area As Range)
+    Dim flag As Variant, row As Range
+    flag = area.MergeCells
+    If IsNull(flag) Then
+        For Each row In area.Rows
+            flag = row.MergeCells
+            If IsNull(flag) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "意図しない結合セルを検出しました。"
+            If CBool(flag) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "意図しない結合セルを検出しました。"
+        Next row
+    ElseIf CBool(flag) Then
+        RaiseReaderError "OUTPUT_VERIFY_FAILED", "意図しない結合セルを検出しました。"
+    End If
+End Sub
+
+Private Sub PQVerifyCopiedArea(ByVal source As Range, ByVal target As Range, Optional ByVal valuesOnly As Boolean = False)
+    Dim a As Variant, b As Variant, va As Variant, vb As Variant
+    Dim first As Long, count As Long, rowsN As Long, cols As Long, r As Long, c As Long
+    Dim sourceCell As Range, targetCell As Range, sourceChunk As Range, targetChunk As Range
+    Dim checkFormulas As Boolean, skipMerge As Boolean, rowHasMerge As Boolean
+
+    rowsN = source.Rows.Count: cols = source.Columns.Count
+    If rowsN <> target.Rows.Count Or cols <> target.Columns.Count Then
+        RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元したセルの値を確認できません。"
+    End If
+    If valuesOnly Then
+        PQAssertNoOutputFormula target
+    Else
+        va = source.HasFormula: vb = target.HasFormula
+        If IsNull(va) Xor IsNull(vb) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元した数式の有無を確認できません。"
+        If IsNull(va) Then
+            checkFormulas = True
+        Else
+            If CBool(va) <> CBool(vb) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元した数式の有無を確認できません。"
+            checkFormulas = CBool(va)
+        End If
+    End If
+    For first = 1 To rowsN Step 1024
+        count = rowsN - first + 1
+        If count > 1024 Then count = 1024
+        Set sourceChunk = source.Cells(first, 1).Resize(count, cols)
+        Set targetChunk = target.Cells(first, 1).Resize(count, cols)
+        PQReadBlockValues sourceChunk, a
+        PQReadBlockValues targetChunk, b
+        For r = 1 To count
+            For c = 1 To cols
+                If valuesOnly And VarType(a(r, c)) = vbString Then
+                    If Len(a(r, c)) > EXCEL_MAX_CELL_CHARS Then _
+                        RaiseReaderError "CELL_TEXT_TOO_LONG", "シートへ書く文字列がセル上限を超えています。文字は切り捨てません。"
+                End If
+                If Not PQSameCellValue(a(r, c), b(r, c)) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元したセルの値を確認できません。"
+                If checkFormulas Then
+                    Set sourceCell = sourceChunk.Cells(r, c): Set targetCell = targetChunk.Cells(r, c)
+                    va = sourceCell.HasFormula: vb = targetCell.HasFormula
+                    If CBool(va) <> CBool(vb) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元した数式の有無を確認できません。"
+                    If CBool(va) Then
+                        If Not PQSameCellValue(sourceCell.Formula, targetCell.Formula) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元した数式を確認できません。"
+                    End If
+                End If
+            Next c
+        Next r
+    Next first
+
+    va = source.MergeCells: vb = target.MergeCells
+    If Not IsNull(va) And Not IsNull(vb) Then skipMerge = Not CBool(va) And Not CBool(vb)
+    If Not skipMerge Then
+        For r = 1 To rowsN
+            va = source.Rows(r).MergeCells: vb = target.Rows(r).MergeCells
+            rowHasMerge = True
+            If Not IsNull(va) And Not IsNull(vb) Then rowHasMerge = CBool(va) Or CBool(vb)
+            If rowHasMerge Then
+                c = 1
+                Do While c <= cols
+                    Set sourceCell = source.Cells(r, c).MergeArea
+                    Set targetCell = target.Cells(r, c).MergeArea
+                    If sourceCell.Address <> targetCell.Address Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元した結合範囲を確認できません。"
+                    c = sourceCell.Column + sourceCell.Columns.Count - source.Column + 1
+                Loop
+            End If
+        Next r
+    End If
+
+    PQVerifyNumberFormats source, target
+End Sub
+
+Private Sub PQVerifyNumberFormats(ByVal source As Range, ByVal target As Range)
+    Dim va As Variant, vb As Variant, r As Long, c As Long, n As Long, half As Long
+    va = source.NumberFormat: vb = target.NumberFormat
+    If Not IsNull(va) And Not IsNull(vb) Then
+        If CStr(va) <> CStr(vb) Then GoTo Mismatch
+        Exit Sub
+    End If
+    If source.Columns.Count > 1 Then
+        For c = 1 To source.Columns.Count
+            PQVerifyNumberFormats source.Columns(c), target.Columns(c)
+        Next c
+    Else
+        n = source.Rows.Count
+        If n > 32 Then
+            ' Text sheet columns B and C have a small text header and a long numeric body.
+            half = n \ 2
+            PQVerifyNumberFormats source.Resize(half, 1), target.Resize(half, 1)
+            PQVerifyNumberFormats source.Rows(half + 1).Resize(n - half, 1), target.Rows(half + 1).Resize(n - half, 1)
+        Else
+            For r = 1 To n
+                va = source.Cells(r, 1).NumberFormat: vb = target.Cells(r, 1).NumberFormat
+                If IsNull(va) Or IsNull(vb) Then GoTo Mismatch
+                If CStr(va) <> CStr(vb) Then GoTo Mismatch
+            Next r
+        End If
+    End If
+    Exit Sub
+Mismatch:
+    RaiseReaderError "OUTPUT_VERIFY_FAILED", "退避または復元した表示形式を確認できません。"
+End Sub

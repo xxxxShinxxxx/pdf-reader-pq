@@ -1,7 +1,7 @@
 """Generate the English module without changing the Japanese implementation.
 
 Translations are keyed by exact VBA string/comment tokens, not line numbers.
-Provider error recognizers and animation glyphs retain their original Unicode
+Provider error recognizers retain their original Unicode
 values through ASCII ChrW$ expressions. Unknown or obsolete keys fail the build.
 """
 from __future__ import annotations
@@ -15,8 +15,19 @@ TOKEN = re.compile(r'"(?:[^"\r\n]|"")*"|\'[^\r\n]*')
 UNICODE = re.compile(r'ChrW\$\(&H([0-9A-F]{4})&\)')
 
 
-def read_catalog():
-    return json.loads((ROOT / 'src/localization/en.json').read_text(encoding='utf-8'))
+def read_catalog(*paths):
+    if not paths:
+        paths = (ROOT / "src/common/en.json", ROOT / "src/pq/en.json")
+    catalog = {"literal": {}, "comment": {}}
+    for path in paths:
+        entries = json.loads(path.read_text(encoding="utf-8"))
+        if entries.keys() != catalog.keys():
+            raise ValueError(f"Invalid localization categories in {path}")
+        for kind, translations in entries.items():
+            if catalog[kind].keys() & translations.keys():
+                raise ValueError(f"Duplicate {kind} translation in {path}")
+            catalog[kind].update(translations)
+    return catalog
 
 
 def unicode_expression(token):

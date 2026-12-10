@@ -1,18 +1,29 @@
+Private Sub PQTimerLog(ByVal sectionName As String, ByVal startMs As Double)
+    If PQ_DEBUG_TIMING Then Debug.Print MODULE_NAME & " " & sectionName & ": " & _
+        Format$(ElapsedMs(startMs, NowMs()), "0") & " ms"
+End Sub
+
 ' Query execution owns one temporary workbook and attempts to close it once.
 Private Sub ReadPdfCore( _
     ByVal cleanPath As String, ByVal includeTables As Boolean, _
     ByVal maxRows As Long, ByVal maxCols As Long, ByVal maxCells As Double, _
-    ByRef result As Object)
+    ByRef result As Object, ByVal buildFullText As Boolean)
 
     Dim rawData As Variant
     Dim number As Long, source As String, description As String
     Dim code As String, message As String
-    If Not ExecutePdfPowerQuery(cleanPath, includeTables, maxRows, maxCols, maxCells, rawData) Then Exit Sub
+    Dim t As Double, queryOK As Boolean
+    If PQ_DEBUG_TIMING Then t = NowMs()
+    queryOK = ExecutePdfPowerQuery(cleanPath, includeTables, maxRows, maxCols, maxCells, rawData)
+    PQTimerLog "ExecutePdfPowerQuery", t
+    If Not queryOK Then Exit Sub
     If mSeverity >= 2 Then Exit Sub
     On Error GoTo Failed
     PQSetStage "PARSE_DATA"
     PQCheckCancel
-    ParsePowerQueryData rawData, result, maxRows, maxCols, maxCells
+    If PQ_DEBUG_TIMING Then t = NowMs()
+    ParsePowerQueryData rawData, result, maxRows, maxCols, maxCells, buildFullText
+    PQTimerLog "ParsePowerQueryData", t
     Exit Sub
 Failed:
     number = Err.Number: source = Err.Source: description = Err.Description

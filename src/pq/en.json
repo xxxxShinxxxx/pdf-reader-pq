@@ -1,0 +1,379 @@
+{
+  "literal": {
+    "\"別のPDFを読み取り中です。\"": {
+      "kind": "translate",
+      "value": "Another PDF is being read."
+    },
+    "\"ワークシートの数式からは実行できません。VBAのマクロから呼び出してください。\"": {
+      "kind": "translate",
+      "value": "Call this library from a VBA macro, not from a worksheet formula."
+    },
+    "\"showTextにはTrueまたはFalseを指定してください。\"": {
+      "kind": "translate",
+      "value": "Specify True or False for showText."
+    },
+    "\"showLayoutにはTrueまたはFalseを指定してください。\"": {
+      "kind": "translate",
+      "value": "Specify True or False for showLayout."
+    },
+    "\"PDF Reader PQ：PDFを読み取っています\"": {
+      "kind": "translate",
+      "value": "PDF Reader PQ: Reading the PDF"
+    },
+    "\"PDF Reader PQ：データを解析しています\"": {
+      "kind": "translate",
+      "value": "PDF Reader PQ: Parsing the data"
+    },
+    "\"PDF Reader PQ：シートを更新しています\"": {
+      "kind": "translate",
+      "value": "PDF Reader PQ: Updating the worksheets"
+    },
+    "\"PDF Reader PQ：終了処理を行っています\"": {
+      "kind": "translate",
+      "value": "PDF Reader PQ: Finishing and cleaning up"
+    },
+    "\"一時ブックのPower Query設定を変更できませんでした (\"": {
+      "kind": "translate",
+      "value": "Could not change the temporary workbook Power Query setting ("
+    },
+    "\"一時ブックを非表示にできませんでした (\"": {
+      "kind": "translate",
+      "value": "Could not hide the temporary workbook ("
+    },
+    "\"Power Queryの読取りが取り消されました。\"": {
+      "kind": "translate",
+      "value": "Power Query extraction was cancelled."
+    },
+    "\"Power Queryの互換方式で再読取りします (\"": {
+      "kind": "translate",
+      "value": "Retrying with Power Query compatibility options ("
+    },
+    "\"Power Queryの出力がワークシートの行上限を超えました。\"": {
+      "kind": "translate",
+      "value": "Power Query output exceeds the worksheet row limit."
+    },
+    "\"Power Queryの出力列が不足しています。\"": {
+      "kind": "translate",
+      "value": "Power Query output is missing required columns."
+    },
+    "\"Power Queryの出力が転送上限を超えました。\"": {
+      "kind": "translate",
+      "value": "Power Query output exceeds the transfer limits."
+    },
+    "\"Power Queryのデータ範囲がありません。\"": {
+      "kind": "translate",
+      "value": "The Power Query data range is missing."
+    },
+    "\"終了処理の取消保護を設定できませんでした。\"": {
+      "kind": "translate",
+      "value": "Could not protect cleanup from cancellation."
+    },
+    "\"読取り用の一時ブック\"": {
+      "kind": "translate",
+      "value": "temporary PDF reading workbook"
+    },
+    "\"PDFのセル文字数が転送上限を超えています。文字は切り捨てません。\"": {
+      "kind": "translate",
+      "value": "A PDF cell exceeds the transfer text limit. Text will not be truncated."
+    },
+    "\"PDFの抽出結果が行数・列数・セル数・文字数の上限を超えています。\"": {
+      "kind": "translate",
+      "value": "The extracted PDF data exceeds the row, column, cell or character limit."
+    },
+    "\"Power Queryの出力形式が想定と異なります。\"": {
+      "kind": "translate",
+      "value": "The Power Query output has an unexpected format."
+    },
+    "\"Power Queryの文字データに読取りエラーが含まれています。\"": {
+      "kind": "translate",
+      "value": "Power Query text data contains extraction errors."
+    },
+    "\"資格情報\"": {
+      "kind": "preserve_unicode"
+    },
+    "\"認証\"": {
+      "kind": "preserve_unicode"
+    },
+    "\"サインイン\"": {
+      "kind": "preserve_unicode"
+    },
+    "\"Power Queryの資格情報が必要です。一度Excelの［データ］→［データの取得］→［ファイルから］→［PDFから］で同じ場所のPDFを開き、資格情報を設定してください。\"": {
+      "kind": "translate",
+      "value": "Power Query requires credentials. In Excel, open a PDF from the same location once using Data > Get Data > From File > From PDF, then configure its credentials."
+    },
+    "\"プライバシー\"": {
+      "kind": "preserve_unicode"
+    },
+    "\"Power Queryのプライバシーレベル設定により読取りが制限されています。データソースのプライバシーレベル設定を確認してください。\"": {
+      "kind": "translate",
+      "value": "Power Query privacy levels are blocking extraction. Check the privacy level settings for the data sources."
+    },
+    "\"パスワード\"": {
+      "kind": "preserve_unicode"
+    },
+    "\"パスワード保護されたPDFは読み込めません。\"": {
+      "kind": "translate",
+      "value": "Password-protected PDFs cannot be read."
+    },
+    "\"認識されません\"": {
+      "kind": "preserve_unicode"
+    },
+    "\"認識できません\"": {
+      "kind": "preserve_unicode"
+    },
+    "\"お使いのExcelはPower QueryのPDF読取り（Pdf.Tables）に対応していません。\"": {
+      "kind": "translate",
+      "value": "This version of Excel does not support Power Query PDF extraction (Pdf.Tables)."
+    },
+    "\"アクセスが拒否\"": {
+      "kind": "preserve_unicode"
+    },
+    "\"PDFまたは読取りに必要な場所へアクセスできません。\"": {
+      "kind": "translate",
+      "value": "Cannot access the PDF or a location required for extraction."
+    },
+    "\"Power QueryでPDFを読み取れませんでした。\"": {
+      "kind": "translate",
+      "value": "Power Query could not read the PDF."
+    },
+    "\"サポートされ\"": {
+      "kind": "preserve_unicode"
+    },
+    "\"有効なオプション\"": {
+      "kind": "preserve_unicode"
+    },
+    "\"無効なオプション\"": {
+      "kind": "preserve_unicode"
+    },
+    "\"PDFから文字や表を抽出できませんでした（画像PDFまたは空のPDFの可能性があります）。\"": {
+      "kind": "translate",
+      "value": "No text or tables could be extracted from the PDF. It may be image-only or empty."
+    },
+    "\"Power Queryの転送結果が2次元配列ではありません。\"": {
+      "kind": "translate",
+      "value": "The Power Query transfer result is not a two-dimensional array."
+    },
+    "\"Power Queryの転送列が不足しています。\"": {
+      "kind": "translate",
+      "value": "Required Power Query transfer columns are missing."
+    },
+    "\"PDFの抽出結果が行数・列数・セル数の上限を超えています。\"": {
+      "kind": "translate",
+      "value": "The extracted PDF data exceeds the row, column or cell limit."
+    },
+    "\"PDF項目の種類が文字列ではありません。\"": {
+      "kind": "translate",
+      "value": "The PDF item kind is not a string."
+    },
+    "\"PDF項目の種類がPage/Tableと一致しません。\"": {
+      "kind": "translate",
+      "value": "The PDF item kind is neither Page nor Table."
+    },
+    "\"PDF項目の識別子が空です。\"": {
+      "kind": "translate",
+      "value": "The PDF item identifier is empty."
+    },
+    "\"同じページの識別子に異なる列数または名前が含まれています。\"": {
+      "kind": "translate",
+      "value": "Items with the same page identifier have different column counts or names."
+    },
+    "\"同じ表の識別子に異なる列数または名前が含まれています。\"": {
+      "kind": "translate",
+      "value": "Items with the same table identifier have different column counts or names."
+    },
+    "\"宣言された列数の外側にPDFデータが含まれています。\"": {
+      "kind": "translate",
+      "value": "PDF data exists outside the declared column count."
+    },
+    "\"PDFの抽出文字数が上限を超えています。\"": {
+      "kind": "translate",
+      "value": "The extracted PDF text exceeds the character limit."
+    },
+    "\"列のない表に文字が含まれています。\"": {
+      "kind": "translate",
+      "value": "A table with no columns contains text."
+    },
+    "\"PDF項目の列数が欠けています。\"": {
+      "kind": "translate",
+      "value": "The PDF item column count is missing."
+    },
+    "\"PDF項目の列数が数値ではありません。\"": {
+      "kind": "translate",
+      "value": "The PDF item column count is not numeric."
+    },
+    "\"PDF項目の列数が転送列と一致しません。\"": {
+      "kind": "translate",
+      "value": "The PDF item column count does not match the transferred columns."
+    },
+    "\"Power Queryの転送セルにエラーが含まれています。\"": {
+      "kind": "translate",
+      "value": "A Power Query transfer cell contains an error."
+    },
+    "\"PDF文字列がExcelで別の型へ変換されています。\"": {
+      "kind": "translate",
+      "value": "Excel converted a PDF text value to another data type."
+    },
+    "\"PDF文字列の保護用プレフィックスがありません。\"": {
+      "kind": "translate",
+      "value": "The protective prefix for a PDF text value is missing."
+    },
+    "\"前回の出力値を復元できませんでした。このブックを上書き保存せず、残った出力と退避値を確認してください。\"": {
+      "kind": "translate",
+      "value": "The previous output values could not be restored. Do not overwrite this workbook; check the remaining output and the backup values."
+    },
+    "\"退避ブック: \"": {
+      "kind": "translate",
+      "value": "Backup workbook: "
+    },
+    "\"出力の復旧を完了できませんでした。このブックを上書き保存せず、残っている退避ブックと出力値を確認してください。\"": {
+      "kind": "translate",
+      "value": "Output recovery could not be completed. Do not overwrite this workbook; inspect the remaining backup workbook and output values."
+    },
+    "\"出力値の退避ブック\"": {
+      "kind": "translate",
+      "value": "output value backup workbook"
+    },
+    "\"PDF表と文字の読み取り \"": {
+      "kind": "translate",
+      "value": "PDF Text and Table Layout "
+    },
+    "\"ページ / \"": {
+      "kind": "translate",
+      "value": " page(s) / "
+    },
+    "\"ページ領域。行ごとの文字は「PDF文字」に保存しています。\"": {
+      "kind": "translate",
+      "value": " page section(s). See PDF Text for individual text rows."
+    },
+    "\"Power Queryの列と空欄をページ別に表示します。元PDFの結合・罫線は再現しません。\"": {
+      "kind": "translate",
+      "value": "Shows Power Query columns and blanks by page. Original PDF borders and merged cells are not reproduced."
+    },
+    "\"読み取り結果\"": {
+      "kind": "translate",
+      "value": "Extraction results"
+    },
+    "\"PDFの抽出文字 \"": {
+      "kind": "translate",
+      "value": "Extracted PDF Text "
+    },
+    "\"行。列配置は「PDFレイアウト」に保存しています。\"": {
+      "kind": "translate",
+      "value": " row(s). See PDF Layout for column positions."
+    },
+    "\"抽出した行を1行ずつ表示します。列配置は「PDFレイアウト」で確認できます。\"": {
+      "kind": "translate",
+      "value": "Shows one extracted row at a time. See PDF Layout for column positions."
+    },
+    "\"文字\"": {
+      "kind": "translate",
+      "value": "Text"
+    },
+    "\"ページ\"": {
+      "kind": "translate",
+      "value": "Page"
+    },
+    "\"行\"": {
+      "kind": "translate",
+      "value": "Row"
+    },
+    "\"状態\"": {
+      "kind": "translate",
+      "value": "Status"
+    },
+    "\"出力の外観を一部設定できませんでした: \"": {
+      "kind": "translate",
+      "value": "Some output formatting could not be applied: "
+    },
+    "\"ページ単位の文字データがないため、シートへ出力できません。\"": {
+      "kind": "translate",
+      "value": "No page-level text data is available for worksheet output."
+    },
+    "\"シートへ出力できる行・列の範囲を超えています。\"": {
+      "kind": "translate",
+      "value": "The result exceeds the worksheet output row or column limit."
+    },
+    "\"ページ番号が正しくありません。\"": {
+      "kind": "translate",
+      "value": "The page number is invalid."
+    },
+    "\"ページ \"": {
+      "kind": "translate",
+      "value": "Page "
+    },
+    "\" / 読み取り結果\"": {
+      "kind": "translate",
+      "value": " / Extraction results"
+    },
+    "\"取得\"": {
+      "kind": "translate",
+      "value": "Extracted"
+    },
+    "\"空欄\"": {
+      "kind": "translate",
+      "value": "Blank"
+    },
+    "\"文字なし\"": {
+      "kind": "translate",
+      "value": "No text"
+    },
+    "\"取得できる文字がありません（画像のみのページなど）。\"": {
+      "kind": "translate",
+      "value": "No extractable text is available (for example, an image-only page)."
+    },
+    "\"同名のシートが既にあります。このPQ版の専用シートと確認できないため変更しません: \"": {
+      "kind": "translate",
+      "value": "A sheet with the same name already exists. Its ownership by this PQ reader cannot be verified, so it will not be modified: "
+    },
+    "\"シートの文字・数値を照合できません: \"": {
+      "kind": "translate",
+      "value": "Could not verify the text or numbers in the worksheet: "
+    },
+    "\"ページ見出しの範囲を照合できません。\"": {
+      "kind": "translate",
+      "value": "Could not verify the range of a page heading."
+    }
+  },
+  "comment": {
+    "' Power Query 内部転送形式：Kind / Id / Name / 元の列数 / Column1...": {
+      "kind": "translate",
+      "value": "' Power Query transfer schema: Kind / Id / Name / original column count / Column1..."
+    },
+    "' 空ページは1行保持し、セル長・抽出サイズ超過は切り捨てずに拒否する。": {
+      "kind": "translate",
+      "value": "' Retain one row for empty pages; reject excessive cell length or result size without truncation."
+    },
+    "' UTF-16 の単位数を維持する。補助文字を1文字と数える環境では従来方式を使う。": {
+      "kind": "translate",
+      "value": "' Preserve the UTF-16 unit count. Use the previous method when supplementary characters count as one character."
+    },
+    "' 検証済みの転送配列を組み立て、完成した結果だけを呼び出し元へ渡す。": {
+      "kind": "translate",
+      "value": "' Assemble the validated transfer array; return only completed results to the caller."
+    },
+    "' Tables は従来どおり2次元配列の Collection。TableInfo は同順の補助情報。": {
+      "kind": "translate",
+      "value": "' Tables remains a Collection of two-dimensional arrays; TableInfo contains corresponding metadata."
+    },
+    "' RawRows の先頭列はページ番号。空ページ・表の末尾の空列も保持する。": {
+      "kind": "translate",
+      "value": "' RawRows starts with the page number. Retain empty pages and trailing empty table columns."
+    },
+    "' 先に全行を検証する。セルエラー・型変換・欠けた列を空文字へ置き換えない。": {
+      "kind": "translate",
+      "value": "' Validate all rows first. Do not replace cell errors, converted types or missing columns with blanks."
+    },
+    "' 各表の元列数で配列を作る。末尾が空欄の列を勝手に削らない。": {
+      "kind": "translate",
+      "value": "' Build arrays with each table's original column count; retain trailing blank columns."
+    },
+    "' ここまで成功した場合だけ結果を公開する。": {
+      "kind": "translate",
+      "value": "' Publish the result only after all preceding steps succeed."
+    },
+    "' シート文字数を超えるときは黙って切り捨てず、既存結果を保護して中止します。": {
+      "kind": "translate",
+      "value": "' Abort and preserve existing results if sheet text limits are exceeded; do not silently truncate."
+    }
+  }
+}

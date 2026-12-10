@@ -65,36 +65,3 @@ Private Function JoinStringSlice(ByRef arr() As String, ByVal Count As Long, ByV
 
     JoinStringSlice = buf
 End Function
-
-Private Function ParsePageNumber(ByVal idStr As String, ByVal fallbackNo As Long) As Long
-    Dim i As Long
-    Dim code As Integer
-    Dim digits As String
-
-    For i = 1 To Len(idStr)
-        code = AscW(Mid$(idStr, i, 1))
-        If code >= 48 And code <= 57 Then
-            digits = digits & ChrW$(code)
-            If Len(digits) > 9 Then
-                ParsePageNumber = fallbackNo
-                Exit Function
-            End If
-        ElseIf Len(digits) > 0 Then
-            Exit For
-        End If
-    Next i
-
-    If Len(digits) > 0 Then
-        ParsePageNumber = CLng(digits)
-    Else
-        ParsePageNumber = fallbackNo
-    End If
-End Function
-
-Private Function SafeStr(ByVal v As Variant) As String
-    If IsError(v) Or IsNull(v) Or IsEmpty(v) Then
-        SafeStr = ""
-    Else
-        SafeStr = CStr(v)
-    End If
-End Function

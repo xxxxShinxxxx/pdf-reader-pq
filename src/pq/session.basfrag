@@ -1,0 +1,18 @@
+Private Sub EndAppSession(ByRef state As APP_SESSION_STATE)
+    If Not mSessionActive And Not state.hasCancel Then Exit Sub
+    PQSetStage "CLEANUP"
+    PQDisableCancellationForCleanup
+    If Not mReadCloseAttempted Then
+        mReadCloseAttempted = True
+        PQCloseOwnedWorkbook mReadBook, "PDF reading"
+    End If
+    PQRestoreView state
+    If state.hasCalc Then PQRestoreCritical "Calculation", state.prevCalc
+    If state.hasEvents Then PQRestoreCritical "EnableEvents", state.prevEvents
+    If state.hasAlerts Then PQRestoreCritical "DisplayAlerts", state.prevAlerts
+    If state.hasScreen Then PQSetOptional "ScreenUpdating", state.prevScreen
+    If state.hasStatus Then PQSetOptional "StatusBar", state.prevStatus
+    If state.hasDisplayStatus Then PQSetOptional "DisplayStatusBar", state.prevDisplayStatus
+    If state.hasCancel Then PQRestoreCritical "EnableCancelKey", state.prevCancel
+    mSessionActive = False: mStatusWritable = False: mStatusStage = "": mCritical = False
+End Sub

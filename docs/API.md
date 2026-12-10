@@ -1,10 +1,22 @@
-# PDF Reader PQ 1.00 API
+# PDF Reader PQ 1.0.3 API
 
 [日本語](API.ja.md) · [Errors and recovery](ERRORS.en.md) · [Migration](MIGRATION.en.md)
 
 PDF Reader PQ is a VBA library that uses Power Query `Pdf.Tables` in Windows Excel. It is distributed as one standard BAS module and requires no additional VBA references. Import either the Japanese edition or the English edition into a VBA project, not both.
 
 See [Compatibility](COMPATIBILITY.md) for supported environments and limitations.
+
+## Calling from a workbook that may change engines
+
+To use the same workbook with a compatible reader in the same language, call `PDF_ReadText`, `PDF_ReadTextFromPath`, and `PDF_GetLastError` without a module qualifier. Import one reader BAS at a time. PQ uses `modPdfReaderPQ` and the JS edition uses `modPdfReaderJS`. A qualified call or an `Application.Run` string containing the old module name must be updated when swapping. Same-language swaps with JS 1.0.4 have been verified; identical extraction results are not guaranteed.
+
+```vb
+ok = PDF_ReadText(pdfPath)
+Set result = PDF_ReadTextFromPath(pdfPath)
+Set diagnostic = PDF_GetLastError()
+```
+
+[Shared contract and replacement tests (Japanese)](COMMON_CONTRACT.ja.md)
 
 ## 1. Write to worksheets
 

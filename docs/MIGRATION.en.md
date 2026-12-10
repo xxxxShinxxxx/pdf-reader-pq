@@ -1,4 +1,7 @@
-# PDF Reader PQ 1.00 migration
+# PDF Reader PQ 1.0.3 migration
+
+When upgrading from 1.00, some layout cells become truly empty rather than zero-length strings. Check COUNTA and similar logic. RawRows retains empty strings. The internal version display remains 1.03.
+
 
 [日本語](MIGRATION.ja.md) · [API](API.md) · [Errors and recovery](ERRORS.en.md)
 

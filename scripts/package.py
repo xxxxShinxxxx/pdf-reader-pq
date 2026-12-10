@@ -26,6 +26,7 @@ PUBLIC_FILES = (
     'THIRD_PARTY_NOTICES.md',
     'docs/API.ja.md',
     'docs/API.md',
+    'docs/COMMON_CONTRACT.ja.md',
     'docs/COMPATIBILITY.md',
     'docs/DEVELOPMENT.md',
     'docs/ERRORS.en.md',
@@ -45,43 +46,51 @@ PUBLIC_FILES = (
     'examples/fixtures/invoice_valid.pdf',
     'examples/make_invoice_fixtures.py',
     'import_ascii/modPdfReaderPQ.bas',
+    'import_ascii/modPdfReaderPQ_en.bas',
     'import_cp932/modPdfReaderPQ.bas',
+    'import_cp932/modPdfReaderPQ_ja.bas',
     'scripts/build.py',
     'scripts/localize.py',
     'scripts/package.py',
     'source/en/modPdfReaderPQ.bas',
     'source/modPdfReaderPQ.bas',
-    'src/localization/en.json',
-    'src/parts/pq_api.basfrag',
-    'src/parts/pq_core.basfrag',
-    'src/parts/pq_data.basfrag',
-    'src/parts/pq_errors.basfrag',
-    'src/parts/pq_execution.basfrag',
-    'src/parts/pq_output.basfrag',
-    'src/parts/pq_output_declarations.basfrag',
-    'src/parts/pq_path.basfrag',
-    'src/parts/pq_query.basfrag',
-    'src/parts/pq_utilities.basfrag',
-    'src/pq_query_template.m',
-    'tests/export_release_images.ps1',
-    'tests/excel_compile_support.ps1',
-    'tests/excel_environment.ps1',
-    'tests/excel_test_support.ps1',
+    'src/common/api.basfrag',
+    'src/common/clock.basfrag',
+    'src/common/en.json',
+    'src/common/errors.basfrag',
+    'src/common/execution.basfrag',
+    'src/common/options.basfrag',
+    'src/common/output_backup.basfrag',
+    'src/common/output_boundary.basfrag',
+    'src/common/output_declarations.basfrag',
+    'src/common/output_dimensions.basfrag',
+    'src/common/output_restore.basfrag',
+    'src/common/output_snapshot.basfrag',
+    'src/common/output_tags.basfrag',
+    'src/common/output_target.basfrag',
+    'src/common/output_verification.basfrag',
+    'src/common/output_view.basfrag',
+    'src/common/path.basfrag',
+    'src/common/session_setup.basfrag',
+    'src/common/state.basfrag',
+    'src/common/utilities.basfrag',
+    'src/pq/data.basfrag',
+    'src/pq/en.json',
+    'src/pq/module.basfrag',
+    'src/pq/output.basfrag',
+    'src/pq/query.basfrag',
+    'src/pq/query_template.m',
+    'src/pq/run.basfrag',
+    'src/pq/session.basfrag',
+    'src/pq/utilities.basfrag',
     'tests/fixtures/blank.pdf',
     'tests/fixtures/corrupt.pdf',
     'tests/fixtures/encrypted.pdf',
     'tests/fixtures/normal.pdf',
     'tests/fixtures/wrong.txt',
     'tests/fixtures/日本語#(literal).pdf',
-    'tests/focused/README.ja.md',
-    'tests/focused/declarations.basfrag',
-    'tests/focused/helpers.basfrag',
-    'tests/focused/instrument.py',
     'tests/make_fixtures.py',
-    'tests/run_example_verification.ps1',
-    'tests/run_focused_diagnostics.ps1',
-    'tests/run_interactive_checks.ps1',
-    'tests/run_rebuild_acceptance.ps1',
+    'tests/reader_contract.ps1',
     'tests/vba_invoice_tests.bas',
 )
 
@@ -157,16 +166,16 @@ def main():
                 path.write_bytes(data)
                 if path.read_bytes() != data:
                     raise ValueError("Export readback differs: " + name)
-            archive = destination / "PDF_Reader_PQ_1.00_Prepublication.zip"
+            archive = destination / "PDF_Reader_PQ_1.0.3_source.zip"
             with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
                 for name, data in sorted(files.items()):
-                    info = zipfile.ZipInfo("PDF_Text_Reader_PQ_1.00/" + name, (2000, 1, 1, 0, 0, 0))
+                    info = zipfile.ZipInfo("PDF_Text_Reader_PQ_1.0.3/" + name, (2000, 1, 1, 0, 0, 0))
                     info.create_system = 3
                     info.external_attr = 0o100644 << 16
                     info.compress_type = zipfile.ZIP_DEFLATED
                     z.writestr(info, data, compresslevel=9)
             with zipfile.ZipFile(archive) as z:
-                if z.testzip() is not None or any(z.read("PDF_Text_Reader_PQ_1.00/" + name) != data for name, data in files.items()):
+                if z.testzip() is not None or any(z.read("PDF_Text_Reader_PQ_1.0.3/" + name) != data for name, data in files.items()):
                     raise ValueError("Archive readback differs")
             report.update(archive=archive.name, bytes=archive.stat().st_size, sha256=hashlib.sha256(archive.read_bytes()).hexdigest())
             (destination / "PACKAGE_MANIFEST.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")

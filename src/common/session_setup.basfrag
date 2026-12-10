@@ -1,0 +1,65 @@
+Private Sub BeginAppSession(ByRef state As APP_SESSION_STATE, ByVal manageStatusBar As Boolean)
+    Dim value As Variant
+    mCurrentStage = "SETUP"
+    state.prevCancel = Application.EnableCancelKey
+    state.hasCancel = True: mSessionActive = True
+    mLastCancelCheckMs = NowMs()
+    mCritical = False: mInFinish = False: mStatusStage = "": mStatusWritable = False
+    Application.EnableCancelKey = xlErrorHandler
+    state.prevEvents = Application.EnableEvents
+    If state.prevEvents Then
+        state.hasEvents = True
+        Application.EnableEvents = False
+    End If
+    state.prevAlerts = Application.DisplayAlerts
+    If state.prevAlerts Then
+        state.hasAlerts = True
+        Application.DisplayAlerts = False
+    End If
+    If PQCaptureOptional("ScreenUpdating", value) Then
+        state.prevScreen = CBool(value)
+        If state.prevScreen Then
+            state.hasScreen = True
+            PQSetOptional "ScreenUpdating", False
+        End If
+    End If
+    PQCaptureView state
+    If manageStatusBar Then
+        If PQCaptureOptional("StatusBar", value) Then
+            state.prevStatus = value: state.hasStatus = True: mStatusWritable = True
+        End If
+        If PQCaptureOptional("DisplayStatusBar", value) Then
+            state.prevDisplayStatus = CBool(value)
+            If Not state.prevDisplayStatus Then
+                state.hasDisplayStatus = True
+                PQSetOptional "DisplayStatusBar", True
+            End If
+        End If
+    End If
+End Sub
+
+Private Sub PQBeginCalculation(ByRef state As APP_SESSION_STATE)
+    Dim value As Variant, previous As Long, attempted As Boolean
+    Dim number As Long, source As String, description As String
+    On Error GoTo Failed
+    If Not PQCaptureOptional("Calculation", value) Then Exit Sub
+    previous = CLng(value)
+    If previous = xlCalculationManual Then Exit Sub
+    attempted = True
+    PQSetOptional "Calculation", xlCalculationManual
+    If PQCaptureOptional("Calculation", value) Then
+        If CLng(value) = xlCalculationManual Then
+            state.prevCalc = previous
+            state.hasCalc = True
+            Exit Sub
+        End If
+        If CLng(value) = previous Then Exit Sub
+    End If
+    ' If Excel cannot confirm the new setting, restore the original immediately.
+    PQRestoreCritical "Calculation", previous
+    Exit Sub
+Failed:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    If attempted And Not state.hasCalc Then PQRestoreCritical "Calculation", previous
+    Err.Raise number, source, description
+End Sub

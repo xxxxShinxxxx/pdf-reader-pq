@@ -1,0 +1,5 @@
+Private Const DEFAULT_SHOW_TEXT As Boolean = True
+Private Const DEFAULT_SHOW_LAYOUT As Boolean = True
+Private Const SHEET_NAME_TEXT As String = "PDF文字"
+Private Const SHEET_NAME_LAYOUT As String = "PDFレイアウト"
+Private Const COLUMN_JOIN_DELIMITER As String = " "

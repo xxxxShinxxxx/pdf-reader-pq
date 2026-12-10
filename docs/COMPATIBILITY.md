@@ -8,16 +8,9 @@ The module uses late binding for `Scripting.Dictionary` and `Scripting.FileSyste
 
 - Microsoft reference: [PDF connector](https://learn.microsoft.com/en-us/power-query/connectors/pdf) · [Pdf.Tables](https://learn.microsoft.com/en-us/powerquery-m/pdf-tables)
 
-## Tested environments
+## Tested environments (1.0.3)
 
-| Environment | Verification |
-|---|---|
-| Excel 2024 for Windows, 32-bit (16.0.20625.20142), Japanese Windows/Excel | Both editions verified; the final distribution differs from the tested module only in API documentation comments. |
-| Excel 2024 for Windows, 64-bit (16.0.20625.20174), Japanese Windows/Excel | Both final import files verified. |
-| Other Excel builds (including 16.0.17932.20360), English Windows/Excel, real UNC network shares | Not verified. |
-| Excel for Mac / Excel for the web | Not supported by this Windows VBA/COM implementation. |
-
-No Win32 API declarations or pointer-size-dependent VBA types are used. See [Validation](VALIDATION.md) for verification scope and import file identities.
+Japanese and English BAS were verified on 32-bit and 64-bit Windows Excel 2024 with Japanese Office. Data and worksheet output, save/reopen, safety and recovery were checked. English Office and other deployment environments are unverified. Excel for Mac and Excel for the web are unsupported. See [Validation](VALIDATION.md).
 
 ## Module encoding
 

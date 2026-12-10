@@ -1,0 +1,86 @@
+Private Function PQOutputSnapshot( _
+    ByVal wb As Workbook, ByVal name As String, ByVal role As String, _
+    ByVal newLast As Long, ByVal newCols As Long) As Object
+
+    Dim snap As Object, ws As Worksheet, last As Long, cols As Long
+    Set snap = CreateObject("Scripting.Dictionary")
+    Set ws = PQFindWorksheet(wb, name)
+    Set snap("Sheet") = ws
+    snap("Name") = name: snap("Role") = role
+    snap("NewLast") = newLast: snap("NewCols") = newCols
+    snap("Changed") = False: snap("Created") = False
+    snap("OldLast") = 0&: snap("OldCols") = 0&
+    snap("OldTag") = ""
+    If Not ws Is Nothing Then
+        PQReadOutputExtent ws, role, last, cols
+        snap("OldLast") = last: snap("OldCols") = cols
+        snap("OldTag") = PQGetOutputTag(ws)
+    End If
+    Set PQOutputSnapshot = snap
+End Function
+
+Private Sub PQPreflightOutput(ByVal wb As Workbook, ByVal snap As Object)
+    Dim ws As Worksheet, oldLast As Long, oldCols As Long, newLast As Long, newCols As Long
+    Dim area As Range, owned As Range, obj As Object, limitSheet As Worksheet
+    oldLast = CLng(snap("OldLast")): oldCols = CLng(snap("OldCols"))
+    newLast = CLng(snap("NewLast")): newCols = CLng(snap("NewCols"))
+    PQCheckOutputSize newLast, newCols
+    If wb.Worksheets.Count > 0 Then
+        Set limitSheet = wb.Worksheets(1)
+        If newLast > limitSheet.Rows.Count Or newCols > limitSheet.Columns.Count Then RaiseReaderError "OUTPUT_LIMIT", "このブック形式の行数・列数の上限を超えています。"
+    ElseIf wb.FileFormat = xlExcel8 Or wb.FileFormat = xlExcel9795 Or wb.FileFormat = xlExcel5 Then
+        If newLast > 65536 Or newCols > 256 Then RaiseReaderError "OUTPUT_LIMIT", "このブック形式の行数・列数の上限を超えています。"
+    End If
+    Set ws = snap("Sheet")
+    If ws Is Nothing Then Exit Sub
+    If newLast > ws.Rows.Count Or newCols > ws.Columns.Count Or oldLast > ws.Rows.Count Or oldCols > ws.Columns.Count Then RaiseReaderError "OUTPUT_LIMIT", "このブック形式の行数・列数の上限を超えています。"
+    For Each area In PQRangeDifference(ws, newLast, newCols, oldLast, oldCols)
+        If Application.WorksheetFunction.CountA(area) <> 0 Then RaiseReaderError "OUTPUT_RANGE_CONFLICT", "出力の拡張先に値または数式があります。既存データを変更せず中止しました: " & ws.Name
+    Next
+    Set owned = Application.Union(ws.Range("A1").Resize(oldLast, oldCols), ws.Range("A1").Resize(newLast, newCols))
+    For Each obj In ws.ListObjects
+        If Not Application.Intersect(obj.Range, owned) Is Nothing Then RaiseReaderError "SHEET_CONFLICT", "出力の管理範囲にテーブルがあります: " & ws.Name
+    Next
+    For Each obj In ws.PivotTables
+        If Not Application.Intersect(obj.TableRange2, owned) Is Nothing Then RaiseReaderError "SHEET_CONFLICT", "出力の管理範囲にピボットテーブルがあります: " & ws.Name
+    Next
+    PQCheckOutputBoundary ws, oldLast, oldCols, newLast, newCols
+End Sub
+
+Private Function PQRangeDifference( _
+    ByVal ws As Worksheet, ByVal outerLast As Long, ByVal outerCols As Long, _
+    ByVal innerLast As Long, ByVal innerCols As Long) As Collection
+
+    Dim areas As New Collection, topLast As Long
+    If outerLast > innerLast Then areas.Add ws.Cells(innerLast + 1, 1).Resize(outerLast - innerLast, outerCols)
+    topLast = outerLast
+    If innerLast < topLast Then topLast = innerLast
+    If outerCols > innerCols And topLast > 0 Then areas.Add ws.Cells(1, innerCols + 1).Resize(topLast, outerCols - innerCols)
+    Set PQRangeDifference = areas
+End Function
+
+Private Sub PQCheckOutputBoundary( _
+    ByVal ws As Worksheet, ByVal oldLast As Long, ByVal oldCols As Long, _
+    ByVal newLast As Long, ByVal newCols As Long)
+
+    Dim edges As New Collection, edge As Range, cell As Range, merged As Range, flag As Variant
+    Dim bottom As Long, right As Long
+    edges.Add ws.Cells(oldLast, 1).Resize(1, oldCols)
+    edges.Add ws.Cells(1, oldCols).Resize(oldLast, 1)
+    edges.Add ws.Cells(newLast, 1).Resize(1, newCols)
+    edges.Add ws.Cells(1, newCols).Resize(newLast, 1)
+    For Each edge In edges
+        flag = edge.MergeCells
+        If IsNull(flag) Then flag = True
+        If CBool(flag) Then
+            For Each cell In edge.Cells
+                Set merged = cell.MergeArea
+                bottom = merged.Row + merged.Rows.Count - 1
+                right = merged.Column + merged.Columns.Count - 1
+                If Not ((bottom <= oldLast And right <= oldCols) Or (bottom <= newLast And right <= newCols)) Then
+                    RaiseReaderError "OUTPUT_RANGE_CONFLICT", "管理範囲の外まで続く結合セルがあります。既存データを変更せず中止しました: " & ws.Name
+                End If
+            Next
+        End If
+    Next
+End Sub

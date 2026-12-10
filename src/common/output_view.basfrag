@@ -1,0 +1,41 @@
+Private Sub PQApplyOutputVisibility(ByVal wsText As Worksheet, ByVal wsLayout As Worksheet, ByVal showText As Boolean, ByVal showLayout As Boolean)
+    If showText Then PQSetOutputVisibility wsText, xlSheetVisible
+    If showLayout Then PQSetOutputVisibility wsLayout, xlSheetVisible
+    If Not showText Then PQSetOutputVisibility wsText, xlSheetHidden
+    If Not showLayout Then PQSetOutputVisibility wsLayout, xlSheetHidden
+End Sub
+
+Private Sub PQSetOutputVisibility(ByVal ws As Worksheet, ByVal value As XlSheetVisibility)
+    On Error GoTo Failed
+    ws.Visible = value
+    If ws.Visible <> value Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "結果シートの表示設定を確認できません。"
+    Exit Sub
+Failed:
+    PQWarn "結果シートの表示設定を変更できませんでした: " & ws.Name & " / " & Err.Description
+End Sub
+
+Private Sub PQConfigureOutputView(ByVal ws As Worksheet)
+    Dim view As Window
+    On Error GoTo Failed
+    If ws.Visible <> xlSheetVisible Or ws.Parent.Windows.Count = 0 Then Exit Sub
+    Set view = ws.Parent.Windows(1)
+    If Not view.Visible Then Exit Sub
+    view.Activate: ws.Activate
+    view.FreezePanes = False: view.SplitColumn = 0: view.SplitRow = 8: view.FreezePanes = True
+    view.DisplayGridlines = False: view.Zoom = 90
+    ws.Range("A9").Select
+    Exit Sub
+Failed:
+    PQWarn "出力画面の表示を一部設定できませんでした: " & ws.Name & " / " & Err.Description
+End Sub
+
+Private Function PQFindWorksheet(ByVal wb As Workbook, ByVal name As String) As Worksheet
+    Dim sh As Object
+    For Each sh In wb.Sheets
+        If StrComp(CStr(sh.Name), name, vbTextCompare) = 0 Then
+            If TypeName(sh) <> "Worksheet" Then RaiseReaderError "SHEET_TYPE_CONFLICT", "出力先と同名のワークシート以外のシートがあります: " & name
+            Set PQFindWorksheet = sh
+            Exit Function
+        End If
+    Next
+End Function

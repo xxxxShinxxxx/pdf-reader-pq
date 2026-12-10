@@ -1,0 +1,41 @@
+Private Const READER_ERROR As Long = vbObjectError + 7100
+
+Private Type APP_SESSION_STATE
+    hasCalc As Boolean
+    prevCalc As Long
+    hasEvents As Boolean
+    prevEvents As Boolean
+    hasAlerts As Boolean
+    prevAlerts As Boolean
+    hasCancel As Boolean
+    prevCancel As Long
+    hasScreen As Boolean
+    prevScreen As Boolean
+    hasStatus As Boolean
+    prevStatus As Variant
+    hasDisplayStatus As Boolean
+    prevDisplayStatus As Boolean
+    prevWorkbook As Workbook
+    prevSheet As Object
+End Type
+
+Private mBusy As Boolean
+Private mSessionActive As Boolean
+Private mLastCancelCheckMs As Double
+Private mCritical As Boolean
+Private mInFinish As Boolean
+Private mStatusWritable As Boolean
+Private mStatusStage As String
+Private mCurrentStage As String
+Private mCommitState As String
+Private mLastErrorCode As String
+Private mLastErrorMessage As String
+Private mSeverity As Long
+Private mErrorStage As String
+Private mNativeNumber As Long
+Private mNativeSource As String
+Private mNativeDescription As String
+Private mWarnings As String
+Private mRecoveryScope As String
+Private mRecoveryGlobal As String
+Private mRecoveryOutput As String

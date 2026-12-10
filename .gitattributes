@@ -1,4 +1,6 @@
 # Review/editable source is UTF-8 or ASCII; import BAS encodings are preserved below.
+/.gitattributes text eol=lf
+/.gitignore text eol=lf
 *.bas text eol=lf
 *.basfrag text eol=lf
 *.m text eol=lf

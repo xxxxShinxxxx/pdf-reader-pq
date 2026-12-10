@@ -1,4 +1,4 @@
-# PDF Reader PQ 1.00 エラーと復旧
+# PDF Reader PQ 1.0.3 エラーと復旧
 
 [English](ERRORS.en.md) · [API](API.ja.md) · [旧版からの移行](MIGRATION.ja.md)
 

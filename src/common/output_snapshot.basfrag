@@ -1,0 +1,122 @@
+Private Sub PQSnapshotArea(ByVal area As Range, ByVal dest As Worksheet, ByVal splitAtMerges As Boolean, ByVal plainCopy As Boolean)
+    Dim saved As Range, merged As Range, flag As Variant
+    Dim nr As Long, nc As Long, half As Long
+    If splitAtMerges Then
+        ' A merge can cross the join between the two rectangles of an L-shaped snapshot.
+        ' Split mixed blocks, and copy each such merge once from its original top-left cell.
+        flag = area.MergeCells
+        If IsNull(flag) Then flag = True
+        If CBool(flag) Then
+            nr = area.Rows.Count: nc = area.Columns.Count
+            Set merged = area.Cells(1, 1).MergeArea
+            If merged.Row + merged.Rows.Count >= area.Row + nr And _
+               merged.Column + merged.Columns.Count >= area.Column + nc Then
+                If merged.Row <> area.Row Or merged.Column <> area.Column Then Exit Sub
+                Set area = merged
+            ElseIf nr > 1 Then
+                half = nr \ 2
+                PQSnapshotArea area.Resize(half, nc), dest, True, plainCopy
+                PQSnapshotArea area.Rows(half + 1).Resize(nr - half, nc), dest, True, plainCopy
+                Exit Sub
+            Else
+                half = nc \ 2
+                PQSnapshotArea area.Resize(1, half), dest, True, plainCopy
+                PQSnapshotArea area.Columns(half + 1).Resize(1, nc - half), dest, True, plainCopy
+                Exit Sub
+            End If
+        End If
+    End If
+    Set saved = dest.Range(area.Address)
+    If plainCopy Then
+        flag = area.HasFormula
+        If Not IsNull(flag) Then
+            If Not CBool(flag) Then
+                area.Copy Destination:=saved
+                Exit Sub
+            End If
+        End If
+    End If
+    PQSnapshotValueFormats area, saved
+End Sub
+
+Private Sub PQReadBlockValues(ByVal area As Range, ByRef data As Variant)
+    Dim nr As Long, nc As Long, r As Long, c As Long, scalar As Variant
+    data = area.Value2
+    If IsArray(data) Then Exit Sub
+    nr = area.Rows.Count: nc = area.Columns.Count
+    scalar = data
+    ReDim data(1 To nr, 1 To nc)
+    If nr = 1 And nc = 1 Then
+        data(1, 1) = scalar
+    Else
+        For r = 1 To nr
+            For c = 1 To nc
+                data(r, c) = area.Cells(r, c).Value2
+            Next c
+        Next r
+    End If
+End Sub
+
+Private Sub PQSnapshotValueFormats(ByVal source As Range, ByVal target As Range)
+    Dim data As Variant, number As Long, description As String, origin As String
+    ' Preserve the accepted value-only policy for legacy formulas; never copy shapes.
+    PQReadBlockValues source, data
+    PQProtectOutputValues data
+    target.NumberFormat = "@"
+    target.Value2 = data
+    PQMirrorSnapshotMerges source, target.Worksheet
+    On Error GoTo CopyFailed
+    source.Copy
+    target.PasteSpecial Paste:=xlPasteFormats
+    Application.CutCopyMode = False
+    Exit Sub
+CopyFailed:
+    number = Err.Number: origin = Err.Source: description = Err.Description
+    On Error Resume Next
+    Application.CutCopyMode = False
+    On Error GoTo 0
+    Err.Raise number, origin, description
+End Sub
+
+Private Sub PQMirrorSnapshotMerges(ByVal area As Range, ByVal dest As Worksheet)
+    Dim flag As Variant, merged As Range, first As Range
+    Dim nr As Long, nc As Long, half As Long
+    flag = area.MergeCells
+    If Not IsNull(flag) Then
+        If Not CBool(flag) Then Exit Sub
+    End If
+    Set merged = area.Cells(1, 1).MergeArea
+    nr = area.Rows.Count: nc = area.Columns.Count
+    If merged.Row + merged.Rows.Count >= area.Row + nr And _
+       merged.Column + merged.Columns.Count >= area.Column + nc Then
+        If merged.Row = area.Row And merged.Column = area.Column Then
+            Set first = dest.Cells(merged.Row, merged.Column)
+            If first.MergeArea.Address <> merged.Address Then dest.Range(merged.Address).Merge
+        End If
+    ElseIf nr > 1 Then
+        half = nr \ 2
+        PQMirrorSnapshotMerges area.Resize(half, nc), dest
+        PQMirrorSnapshotMerges area.Rows(half + 1).Resize(nr - half, nc), dest
+    Else
+        half = nc \ 2
+        PQMirrorSnapshotMerges area.Resize(1, half), dest
+        PQMirrorSnapshotMerges area.Columns(half + 1).Resize(1, nc - half), dest
+    End If
+End Sub
+
+Private Function PQSameCellValue(ByVal a As Variant, ByVal b As Variant) As Boolean
+    If IsEmpty(a) Or IsEmpty(b) Then
+        If IsError(a) Or IsError(b) Or IsNull(a) Or IsNull(b) Then Exit Function
+        PQSameCellValue = (Len(CStr(a)) = 0 And Len(CStr(b)) = 0)
+    ElseIf IsError(a) Or IsError(b) Then
+        If IsError(a) And IsError(b) Then PQSameCellValue = (CStr(a) = CStr(b))
+    ElseIf IsNull(a) Or IsNull(b) Then
+        PQSameCellValue = IsNull(a) And IsNull(b)
+    ElseIf VarType(a) = vbString Or VarType(b) = vbString Then
+        If VarType(a) = vbString And VarType(b) = vbString Then
+            PQSameCellValue = (StrComp(CStr(a), CStr(b), vbBinaryCompare) = 0)
+        End If
+    Else
+        PQSameCellValue = (a = b)
+    End If
+End Function

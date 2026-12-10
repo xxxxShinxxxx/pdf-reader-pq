@@ -1,0 +1,46 @@
+Private Function PQRestoreOutput(ByVal snap As Object, ByVal wb As Workbook) As Boolean
+    Dim ws As Worksheet, saved As Worksheet, area As Range, sh As Object
+    Dim oldLast As Long, oldCols As Long, newLast As Long, newCols As Long
+    Dim number As Long, source As String, description As String, deletedName As String
+    On Error GoTo Failed
+    Set ws = snap("Sheet")
+    If Not ws.Parent Is wb Then RaiseReaderError "OUTPUT_ROLLBACK_FAILED", "別のブックのシートは復旧操作の対象にしません。"
+    If CBool(snap("Created")) Then
+        deletedName = ws.Name
+        ws.Delete
+        For Each sh In wb.Sheets
+            If StrComp(CStr(sh.Name), deletedName, vbBinaryCompare) = 0 Then RaiseReaderError "OUTPUT_ROLLBACK_FAILED", "新しく作った出力シートを削除できませんでした。"
+        Next
+    Else
+        oldLast = CLng(snap("OldLast")): oldCols = CLng(snap("OldCols"))
+        newLast = CLng(snap("NewLast")): newCols = CLng(snap("NewCols"))
+        Set saved = snap("Backup")
+        PQTransferSnapshot saved, ws, snap, False
+        For Each area In PQRangeDifference(ws, newLast, newCols, oldLast, oldCols)
+            If Application.WorksheetFunction.CountA(area) <> 0 Then RaiseReaderError "OUTPUT_ROLLBACK_FAILED", "新しい出力部分の消去を確認できませんでした。"
+        Next
+        PQRestoreDimensions ws, snap
+        PQSetOutputTag ws, CStr(snap("OldTag"))
+    End If
+    PQRestoreOutput = True
+    Exit Function
+Failed:
+    number = Err.Number: source = Err.Source: description = Err.Description
+    PQRecordFailure "OUTPUT_ROLLBACK_FAILED", "出力値の復元を確認できません: " & CStr(snap("Name")), "ROLLBACK", number, source, description, 3, "WORKBOOK"
+End Function
+
+Private Sub PQProtectOutputValues(ByRef values As Variant)
+    Dim r As Long, c As Long
+    For r = 1 To UBound(values, 1)
+        For c = 1 To UBound(values, 2)
+            If VarType(values(r, c)) = vbString Then values(r, c) = FormatCellForSheet(CStr(values(r, c)))
+        Next
+    Next
+End Sub
+
+Private Sub PQAssertNoOutputFormula(ByVal area As Range)
+    Dim flag As Variant
+    flag = area.HasFormula
+    If IsNull(flag) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "出力値が数式へ変換されました。"
+    If CBool(flag) Then RaiseReaderError "OUTPUT_VERIFY_FAILED", "出力値が数式へ変換されました。"
+End Sub

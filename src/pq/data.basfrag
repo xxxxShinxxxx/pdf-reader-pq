@@ -37,7 +37,13 @@ Private Function BuildPdfMCode( _
     m = m & "    MaxCellUnits = " & CStr(EXCEL_MAX_CELL_CHARS) & "," & vbCrLf
     m = m & "    Reject = (code as text, detail as text) => error Error.Record(code, ""PDFPQ:"" & code & "": "" & detail, null)," & vbCrLf
     m = m & "    CellText = (v as any) as text => try (if v = null then """" else Text.From(v)) otherwise Reject(""INVALID_PQ_DATA"", ""PDF cell contains an unreadable value"")," & vbCrLf
-    m = m & "    UnitLength = (s as text) as number => Binary.Length(Text.ToBinary(s, TextEncoding.Unicode, false)) / 2," & vbCrLf
+    If PQ_USE_TEXT_LENGTH Then
+        ' UTF-16 の単位数を維持する。補助文字を1文字と数える環境では従来方式を使う。
+        m = m & "    UnitLength = if (try Text.Length(Character.FromNumber(128512)) otherwise 0) = 2 then Text.Length" & vbCrLf
+        m = m & "        else ((s as text) as number => Binary.Length(Text.ToBinary(s, TextEncoding.Unicode, false)) / 2)," & vbCrLf
+    Else
+        m = m & "    UnitLength = (s as text) as number => Binary.Length(Text.ToBinary(s, TextEncoding.Unicode, false)) / 2," & vbCrLf
+    End If
     m = m & "    Normalize = (item as record) as record =>" & vbCrLf
     m = m & "        let" & vbCrLf
     m = m & "            kind = Text.From(item[Kind])," & vbCrLf
@@ -45,14 +51,20 @@ Private Function BuildPdfMCode( _
     m = m & "            itemName = try CellText(item[Name]) otherwise Reject(""INVALID_PQ_DATA"", ""PDF item Name contains an unreadable value"")," & vbCrLf
     m = m & "            itemId = if originalId <> """" then originalId else if itemName <> """" then itemName else Reject(""INVALID_PQ_SCHEMA"", ""Missing PDF item identity"")," & vbCrLf
     m = m & "            sourceTable = if (try Value.Is(item[Data], type table) otherwise false) then item[Data] else Reject(""INVALID_PQ_SCHEMA"", ""PDF Data is not a table"")," & vbCrLf
-    m = m & "            width = Table.ColumnCount(sourceTable)," & vbCrLf
-    m = m & "            count = Table.RowCount(sourceTable)," & vbCrLf
+    m = m & "            width = Int64.From(Table.ColumnCount(sourceTable))," & vbCrLf
+    m = m & "            rawRows = List.Buffer(List.FirstN(Table.ToRows(sourceTable), MaxRows + 1))," & vbCrLf
+    m = m & "            count = List.Count(rawRows)," & vbCrLf
     m = m & "            outputCount = if count = 0 then 1 else count," & vbCrLf
-    m = m & "            rows = List.Buffer(List.Transform(Table.ToRows(sourceTable), (row) => List.Buffer(List.Transform(List.Positions(row), (i) => try CellText(row{i}) otherwise Reject(""INVALID_PQ_DATA"", ""PDF cell contains an unreadable value"")))))," & vbCrLf
-    m = m & "            tooLong = UnitLength(itemId) > MaxCellUnits or UnitLength(itemName) > MaxCellUnits or" & vbCrLf
-    m = m & "                List.AnyTrue(List.Transform(rows, (row) => List.AnyTrue(List.Transform(row, (s) => UnitLength(s) > MaxCellUnits))))," & vbCrLf
-    m = m & "            textUnits = (UnitLength(itemId) + UnitLength(itemName)) * outputCount +" & vbCrLf
-    m = m & "                List.Sum({0} & List.Transform(rows, (row) => List.Sum({0} & List.Transform(row, UnitLength))))" & vbCrLf
+    m = m & "            colIdx = if width = 0 then {} else List.Buffer({0 .. width - 1})," & vbCrLf
+    m = m & "            rows = List.Buffer(List.Transform(rawRows, (row) => List.Buffer(List.Transform(colIdx, (i) => try CellText(row{i}) otherwise Reject(""INVALID_PQ_DATA"", ""PDF cell contains an unreadable value"")))))," & vbCrLf
+    m = m & "            hasCells = width > 0 and count > 0," & vbCrLf
+    m = m & "            rowLens = if hasCells then List.Buffer(List.Transform(rows, (row) => List.Buffer(List.Transform(row, UnitLength)))) else {}," & vbCrLf
+    m = m & "            idLen = UnitLength(itemId)," & vbCrLf
+    m = m & "            nameLen = UnitLength(itemName)," & vbCrLf
+    m = m & "            maxCellLen = if hasCells then List.Max(List.Transform(rowLens, List.Max)) else 0," & vbCrLf
+    m = m & "            tooLong = idLen > MaxCellUnits or nameLen > MaxCellUnits or maxCellLen > MaxCellUnits," & vbCrLf
+    m = m & "            textUnits = (idLen + nameLen) * outputCount +" & vbCrLf
+    m = m & "                (if hasCells then List.Sum(List.Transform(rowLens, List.Sum)) else 0)" & vbCrLf
     m = m & "        in" & vbCrLf
     m = m & "            [Kind = kind, Id = itemId, Name = itemName, Width = width, OutputCount = outputCount, Rows = rows, TooLong = tooLong, TextUnits = textUnits]," & vbCrLf
     m = m & "    Items = List.Buffer(List.Transform(Table.ToRecords(SelectedRows), Normalize))," & vbCrLf
@@ -69,14 +81,14 @@ Private Function BuildPdfMCode( _
     m = m & "    Prefix = (s as text) as text => if s = """" then """" else ""|"" & s," & vbCrLf
     m = m & "    OutputRows = List.Combine(List.Transform(SizeChecked, (item) =>" & vbCrLf
     m = m & "        let" & vbCrLf
-    m = m & "            rows = if List.IsEmpty(item[Rows]) then {List.Repeat({""""}, item[Width])} else item[Rows]" & vbCrLf
+    m = m & "            rows = if List.IsEmpty(item[Rows]) then {List.Repeat({""""}, item[Width])} else item[Rows]," & vbCrLf
+    m = m & "            head = {item[Kind], Prefix(item[Id]), Prefix(item[Name]), item[Width]}," & vbCrLf
+    m = m & "            pad = List.Repeat({""""}, MaxWidth - item[Width])" & vbCrLf
     m = m & "        in" & vbCrLf
-    m = m & "            List.Transform(rows, (row) =>" & vbCrLf
-    m = m & "                {item[Kind], Prefix(item[Id]), Prefix(item[Name]), item[Width]} &" & vbCrLf
-    m = m & "                List.Transform(row, Prefix) & List.Repeat({""""}, MaxWidth - item[Width]))))," & vbCrLf
-    m = m & "    Output = #table(ColumnNames, OutputRows)," & vbCrLf
+    m = m & "            List.Transform(rows, (row) => head & List.Transform(row, Prefix) & pad)))," & vbCrLf
     m = m & "    TypePairs = {{""__PQ_Kind"", type text}, {""__PQ_Id"", type text}, {""__PQ_Name"", type text}, {""__PQ_Width"", Int64.Type}} & List.Transform(DataNames, each {_, type text})," & vbCrLf
-    m = m & "    Typed = Table.TransformColumnTypes(Output, TypePairs)" & vbCrLf
+    m = m & "    EmptyTyped = Table.TransformColumnTypes(#table(ColumnNames, {}), TypePairs)," & vbCrLf
+    m = m & "    Typed = #table(Value.Type(EmptyTyped), OutputRows)" & vbCrLf
     m = m & "in" & vbCrLf
     m = m & "    Typed" & vbCrLf
 
@@ -90,7 +102,8 @@ End Function
 ' ==============================================================================
 Private Sub ParsePowerQueryData( _
     ByRef rawPqData As Variant, ByRef result As Object, _
-    ByVal maxRows As Long, ByVal maxCols As Long, ByVal maxCells As Double)
+    ByVal maxRows As Long, ByVal maxCols As Long, ByVal maxCells As Double, _
+    Optional ByVal buildFullText As Boolean = True)
     Dim totalRows As Long
     Dim totalCols As Long
     Dim dataColCount As Long
@@ -132,7 +145,7 @@ Private Sub ParsePowerQueryData( _
     Dim partCount As Long
     Dim previousPageId As String
     Dim parsedText As String
-    Dim anyPageText As Boolean
+    Dim anyPageText As Boolean, needText As Boolean
 
     If IsEmpty(rawPqData) Then
         FailResult result, "NO_TEXT_EXTRACTED", "PDFから文字や表を抽出できませんでした（画像PDFまたは空のPDFの可能性があります）。"
@@ -175,6 +188,7 @@ Private Sub ParsePowerQueryData( _
             RaiseReaderError "INVALID_PQ_SCHEMA", "PDF項目の種類がPage/Tableと一致しません。"
         End If
         idStr = PqReadCell(rawPqData(r, 2))
+        rawPqData(r, 2) = idStr
         nameStr = PqReadCell(rawPqData(r, 3))
         If Len(idStr) = 0 Then
             RaiseReaderError "INVALID_PQ_SCHEMA", "PDF項目の識別子が空です。"
@@ -203,6 +217,7 @@ Private Sub ParsePowerQueryData( _
             If itemWidth > maxPageWidth Then maxPageWidth = itemWidth
             pageRowCount = pageRowCount + 1
             pageRows(pageRowCount) = r
+            needText = Not anyPageText
         Else
             If tableGroups.Exists(idStr) Then
                 If CLng(tableWidths(idStr)) <> itemWidth Or CStr(tableNames(idStr)) <> nameStr Then
@@ -217,19 +232,20 @@ Private Sub ParsePowerQueryData( _
                 tableOrder.Add idStr
             End If
             tableGroups(idStr).Add r
+            needText = Not CBool(tableHasText(idStr))
         End If
 
         For c = 1 To dataColCount
             cellText = PqReadCell(rawPqData(r, 4 + c))
+            rawPqData(r, 4 + c) = cellText
             If c > itemWidth And Len(cellText) > 0 Then
                 RaiseReaderError "INVALID_PQ_SCHEMA", "宣言された列数の外側にPDFデータが含まれています。"
             End If
             textUnits = textUnits + Len(cellText)
-            If PqHasText(cellText) Then
-                If kindStr = "Page" Then
-                    anyPageText = True
-                Else
-                    tableHasText(idStr) = True
+            If needText Then
+                If PqHasText(cellText) Then
+                    If kindStr = "Page" Then anyPageText = True Else tableHasText(idStr) = True
+                    needText = False
                 End If
             End If
         Next c
@@ -255,7 +271,7 @@ Private Sub ParsePowerQueryData( _
                 If (outRow And &HFF&) = 0 Then PQCheckCancel
                 rowIdx = CLng(itemRow)
                 For c = 1 To itemWidth
-                    tableData(outRow, c) = PqReadCell(rawPqData(rowIdx, 4 + c))
+                    tableData(outRow, c) = rawPqData(rowIdx, 4 + c)
                 Next c
             Next itemRow
             tablesCol.Add tableData
@@ -270,25 +286,31 @@ Private Sub ParsePowerQueryData( _
 
     If pageRowCount > 0 Then
         ReDim rawRows(1 To pageRowCount, 1 To (1 + maxPageWidth))
-        ReDim textLines(1 To pageRowCount * 2)
-        If maxPageWidth > 0 Then ReDim lineParts(1 To maxPageWidth)
+        If buildFullText Then
+            ReDim textLines(1 To pageRowCount * 2)
+            If maxPageWidth > 0 Then ReDim lineParts(1 To maxPageWidth)
+        End If
         For outRow = 1 To pageRowCount
             If (outRow And &HFF&) = 0 Then PQCheckCancel
             rowIdx = pageRows(outRow)
-            idStr = PqReadCell(rawPqData(rowIdx, 2))
+            idStr = CStr(rawPqData(rowIdx, 2))
             rawRows(outRow, 1) = CLng(pageIds(idStr))
-            If outRow > 1 And idStr <> previousPageId Then
-                lineCount = lineCount + 1
-                textLines(lineCount) = ""
+            If buildFullText Then
+                If outRow > 1 And idStr <> previousPageId Then
+                    lineCount = lineCount + 1
+                    textLines(lineCount) = ""
+                End If
+                previousPageId = idStr
+                partCount = 0
             End If
-            previousPageId = idStr
-            partCount = 0
             For c = 1 To maxPageWidth
-                cellText = PqReadCell(rawPqData(rowIdx, 4 + c))
+                cellText = CStr(rawPqData(rowIdx, 4 + c))
                 rawRows(outRow, 1 + c) = cellText
-                If PqHasText(cellText) Then
-                    partCount = partCount + 1
-                    lineParts(partCount) = cellText
+                If buildFullText Then
+                    If PqHasText(cellText) Then
+                        partCount = partCount + 1
+                        lineParts(partCount) = cellText
+                    End If
                 End If
             Next c
             If partCount > 0 Then
@@ -302,6 +324,7 @@ Private Sub ParsePowerQueryData( _
         End If
     End If
 
+    Erase rawPqData
     If Not anyPageText And tablesCol.Count = 0 Then
         FailResult result, "NO_TEXT_EXTRACTED", "PDFから文字や表を抽出できませんでした（画像PDFまたは空のPDFの可能性があります）。"
         Exit Sub
@@ -380,17 +403,20 @@ Private Function PqReadCell(ByVal value As Variant) As String
     PqReadCell = s
 End Function
 
-Private Function PqHasText(ByVal s As String) As Boolean
-    Dim i As Long
-    Dim charCode As Long
-    For i = 1 To Len(s)
-        charCode = AscW(Mid$(s, i, 1))
+Private Function PqHasText(ByRef s As String) As Boolean
+    Dim i As Long, n As Long, charCode As Long
+    n = Len(s)
+    If n = 0 Then Exit Function
+    i = 1: charCode = AscW(s)
+    Do
         Select Case charCode
-            Case 9, 10, 11, 12, 13, 32, 160, 12288
-                ' 空白だけの行や表を読み取り成功にしない。
+            Case 9 To 13, 32, 160, 12288
+                i = i + 1
+                If i > n Then Exit Function
+                charCode = AscW(Mid$(s, i, 1))
             Case Else
                 PqHasText = True
                 Exit Function
         End Select
-    Next i
+    Loop
 End Function

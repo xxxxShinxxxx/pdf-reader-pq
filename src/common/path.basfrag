@@ -79,7 +79,7 @@ Invalid:
 End Function
 
 Private Function ValidatePdfFilePath(ByRef cleanPath As String, ByRef outCode As String, ByRef outMsg As String) As Boolean
-    Dim absolutePath As Boolean
+    Dim absolutePath As Boolean, fso As Object
     Dim serverEnd As Long, shareEnd As Long
     Dim number As Long, source As String, description As String
     On Error GoTo InvalidPath
@@ -116,13 +116,14 @@ Private Function ValidatePdfFilePath(ByRef cleanPath As String, ByRef outCode As
         outMsg = "ドライブ文字で始まる絶対パス、またはサーバー名・共有名を含む標準UNCパスを指定してください。"
         Exit Function
     End If
-    cleanPath = GetFso().GetAbsolutePathName(cleanPath)
-    If StrComp(GetFso().GetExtensionName(cleanPath), "pdf", vbTextCompare) <> 0 Then
+    Set fso = GetFso()
+    cleanPath = fso.GetAbsolutePathName(cleanPath)
+    If StrComp(fso.GetExtensionName(cleanPath), "pdf", vbTextCompare) <> 0 Then
         outCode = "INVALID_EXTENSION"
         outMsg = "PDFファイル（.pdf）を指定してください: " & cleanPath
         Exit Function
     End If
-    If Not FileExistsUnicode(cleanPath) Then
+    If Not fso.FileExists(cleanPath) Then
         outCode = "FILE_NOT_FOUND"
         outMsg = "PDFファイルが見つかりません: " & cleanPath
         Exit Function
@@ -138,11 +139,6 @@ InvalidPath:
         outMsg = "PDFファイルのパスを確認できませんでした (" & CStr(number) & "): " & description
     End If
     PQRecordFailure outCode, outMsg, "VALIDATE_PATH", number, source, description
-End Function
-
-Private Function FileExistsUnicode(ByVal filePath As String) As Boolean
-    ' The caller records any native failure; an exception is not a missing file.
-    FileExistsUnicode = GetFso().FileExists(filePath)
 End Function
 
 Private Function IsWorksheetFormulaCall() As Boolean

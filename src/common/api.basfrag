@@ -1,0 +1,27 @@
+Public Function PDF_ReadText( _
+    Optional ByVal pdfPath As Variant, _
+    Optional ByVal showText As Variant, _
+    Optional ByVal showLayout As Variant) As Boolean
+
+    Dim result As Object
+    If IsMissing(showText) Then showText = DEFAULT_SHOW_TEXT
+    If IsMissing(showLayout) Then showLayout = DEFAULT_SHOW_LAYOUT
+    Set result = PQRun(pdfPath, IsMissing(pdfPath), True, showText, showLayout, True)
+    If Not result Is Nothing Then PDF_ReadText = CBool(result("Success"))
+End Function
+
+Public Function PDF_ReadTextFromPath( _
+    ByVal pdfPath As String, _
+    Optional ByVal showProgress As Boolean = True) As Object
+
+    Set PDF_ReadTextFromPath = PQRun(pdfPath, False, False, False, False, showProgress)
+End Function
+
+Public Function PDF_GetLastError() As Object
+    Dim result As Object
+    On Error GoTo Unavailable
+    Set result = CreateObject("Scripting.Dictionary")
+    PQCopyDiagnostics result
+    Set PDF_GetLastError = result
+Unavailable:
+End Function

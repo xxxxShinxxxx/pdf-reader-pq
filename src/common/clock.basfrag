@@ -1,0 +1,8 @@
+Private Function NowMs() As Double
+    NowMs = CDbl(Timer) * 1000#
+End Function
+
+Private Function ElapsedMs(ByVal startMs As Double, ByVal endMs As Double) As Double
+    ElapsedMs = endMs - startMs
+    If ElapsedMs < 0# Then ElapsedMs = ElapsedMs + 86400000#
+End Function

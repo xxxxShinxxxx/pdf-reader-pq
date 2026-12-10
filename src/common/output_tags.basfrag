@@ -1,0 +1,64 @@
+Private Sub PQCheckOutputSize(ByVal last As Long, ByVal cols As Long)
+    If last < 9 Or last > PQ_OUTPUT_MAX_ROWS Or cols < 1 Or cols > PQ_OUTPUT_MAX_COLS Then RaiseReaderError "OUTPUT_LIMIT", "シート出力の上限（100,000行・120列）を超えています。"
+    If CDbl(last) * CDbl(cols) > PQ_OUTPUT_MAX_CELLS Then RaiseReaderError "OUTPUT_LIMIT", "シート出力の上限（2,000,000セル）を超えています。"
+End Sub
+
+Private Function PQGetOutputTag(ByVal ws As Worksheet) As String
+    Dim prop As Object, count As Long
+    For Each prop In ws.CustomProperties
+        If StrComp(prop.Name, PQ_OUTPUT_PROPERTY, vbTextCompare) = 0 Then
+            count = count + 1: PQGetOutputTag = CStr(prop.Value)
+        End If
+    Next
+    If count > 1 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "シートの管理情報が重複しています: " & ws.Name
+End Function
+
+Private Sub PQSetOutputTag(ByVal ws As Worksheet, ByVal value As String)
+    Dim prop As Object, found As Boolean
+    For Each prop In ws.CustomProperties
+        If StrComp(prop.Name, PQ_OUTPUT_PROPERTY, vbTextCompare) = 0 Then
+            If found Then RaiseReaderError "OUTPUT_METADATA_ERROR", "シートの管理情報が重複しています。"
+            prop.Value = value: found = True
+        End If
+    Next
+    If Not found Then ws.CustomProperties.Add Name:=PQ_OUTPUT_PROPERTY, Value:=value
+    If StrComp(PQGetOutputTag(ws), value, vbBinaryCompare) <> 0 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "シートの管理情報を確認できません。"
+End Sub
+
+Private Sub PQReadOutputExtent(ByVal ws As Worksheet, ByVal role As String, ByRef last As Long, ByRef cols As Long)
+    Dim value As String, pieces As Variant
+    value = PQGetOutputTag(ws)
+    pieces = Split(value, "|")
+    If UBound(pieces) <> 3 Then RaiseReaderError "SHEET_CONFLICT", "同名のシートが既にあります。この@@EDITION@@版の専用シートと確認できないため変更しません: " & ws.Name
+    If pieces(0) <> PQ_OUTPUT_TAG Or pieces(1) <> role Then RaiseReaderError "SHEET_CONFLICT", "同名のシートが別の用途に使われています。既存シートを変更せず中止しました: " & ws.Name
+    last = PQOutputUInt(CStr(pieces(2))): cols = PQOutputUInt(CStr(pieces(3)))
+    If last = 8 Then
+        If role = "TEXT" And cols <> 4 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "文字シートの列数を確認できません。"
+        If role = "LAYOUT" And cols < 8 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "レイアウトシートの列数を確認できません。"
+    Else
+        PQCheckOutputSize last, cols
+    End If
+    If role = "TEXT" And cols <> 4 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "文字シートの管理情報を確認できません。"
+    If role = "LAYOUT" And cols < 8 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "レイアウトシートの管理情報を確認できません。"
+    If cols > PQ_OUTPUT_MAX_COLS Then RaiseReaderError "OUTPUT_METADATA_ERROR", "列数の管理情報を確認できません。"
+End Sub
+
+Private Function PQOutputUInt(ByVal value As String) As Long
+    Dim i As Long, ch As Long
+    If Len(value) = 0 Or Len(value) > 6 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "シートの管理数値が正しくありません。"
+    For i = 1 To Len(value)
+        ch = AscW(Mid$(value, i, 1))
+        If ch < 48 Or ch > 57 Then RaiseReaderError "OUTPUT_METADATA_ERROR", "シートの管理数値が正しくありません。"
+    Next
+    PQOutputUInt = CLng(value)
+End Function
+
+Private Function PQOutputErrorCode(ByVal number As Long, ByVal source As String) As String
+    If number = 18 Then
+        PQOutputErrorCode = "CANCELLED"
+    ElseIf Left$(source, Len(MODULE_NAME) + 1) = MODULE_NAME & "." Then
+        PQOutputErrorCode = Mid$(source, Len(MODULE_NAME) + 2)
+    Else
+        PQOutputErrorCode = "SHEET_UPDATE_ERROR"
+    End If
+End Function

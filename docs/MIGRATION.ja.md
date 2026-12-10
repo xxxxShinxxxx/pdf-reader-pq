@@ -1,4 +1,7 @@
-# PDF Reader PQ 1.00 旧版からの移行
+# PDF Reader PQ 1.0.3 旧版からの移行
+
+PQ 1.00からの更新では、一部のレイアウト空欄が未入力セル（Empty）になります。COUNTA等を確認してください。RawRowsの空文字は維持しています。内部版表示は1.03です。
+
 
 [English](MIGRATION.en.md) · [API](API.ja.md) · [エラーと復旧](ERRORS.ja.md)
 

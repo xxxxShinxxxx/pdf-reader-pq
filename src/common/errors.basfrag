@@ -113,7 +113,7 @@ Private Sub AppendDetail(ByRef target As String, ByVal value As String)
     target = target & value
 End Sub
 
-Private Function FormatCellForSheet(ByVal s As String) As String
+Private Function FormatCellForSheet(ByRef s As String) As String
     If Len(s) = 0 Then Exit Function
     If Len(s) > EXCEL_MAX_CELL_CHARS Then
         RaiseReaderError "CELL_TEXT_TOO_LONG", "シートへ書く文字列がセル上限を超えています。文字は切り捨てません。"

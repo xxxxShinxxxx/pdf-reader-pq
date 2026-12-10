@@ -1,0 +1,261 @@
+{
+  "literal": {
+    "\"PDF文字\"": {
+      "kind": "translate",
+      "value": "PDF Text"
+    },
+    "\"PDFレイアウト\"": {
+      "kind": "translate",
+      "value": "PDF Layout"
+    },
+    "\"PDFファイルのパスを空でない文字列で指定してください。\"": {
+      "kind": "translate",
+      "value": "Specify a nonempty PDF file path."
+    },
+    "\"終了処理中の取消を制御できませんでした。\"": {
+      "kind": "translate",
+      "value": "Cancellation could not be controlled during cleanup."
+    },
+    "\"の復元値が一致しません。\"": {
+      "kind": "translate",
+      "value": " did not match its saved value."
+    },
+    "\"の復元に失敗しました。 \"": {
+      "kind": "translate",
+      "value": " could not be restored. "
+    },
+    "\"出力先ブックを一時ブックとして閉じることはできません。\"": {
+      "kind": "translate",
+      "value": "The output workbook cannot be closed as a temporary workbook."
+    },
+    "\"一時ブックを閉じられませんでした。\"": {
+      "kind": "translate",
+      "value": "The temporary workbook could not be closed."
+    },
+    "\"Excelの設定と残っている一時ブックを確認し、復旧後にこのブックを開き直してください。\"": {
+      "kind": "translate",
+      "value": "Check the Excel settings and remaining temporary workbooks. After recovery, reopen this workbook."
+    },
+    "\"読取り結果を取得できませんでした。\"": {
+      "kind": "translate",
+      "value": "Could not retrieve the extraction result."
+    },
+    "\"返却用のデータを作成できませんでした。\"": {
+      "kind": "translate",
+      "value": "The return data could not be created."
+    },
+    "\"PDFの読み取りを中止しました。\"": {
+      "kind": "translate",
+      "value": "PDF extraction was interrupted."
+    },
+    "\"処理中にエラーが発生しました (\"": {
+      "kind": "translate",
+      "value": "An error occurred during processing ("
+    },
+    "\"シートへ書く文字列がセル上限を超えています。文字は切り捨てません。\"": {
+      "kind": "translate",
+      "value": "Text to be written exceeds the worksheet cell limit. Text will not be truncated."
+    },
+    "\"読み込むPDFファイルを選択してください\"": {
+      "kind": "translate",
+      "value": "Select a PDF file to read"
+    },
+    "\"PDFファイル\"": {
+      "kind": "translate",
+      "value": "PDF files"
+    },
+    "\"PDFファイルの選択がキャンセルされました。\"": {
+      "kind": "translate",
+      "value": "PDF selection was cancelled."
+    },
+    "\"PDFファイルの選択を中止しました。\"": {
+      "kind": "translate",
+      "value": "PDF selection was interrupted."
+    },
+    "\"ファイル選択ダイアログを開けませんでした (\"": {
+      "kind": "translate",
+      "value": "Could not open the file selection dialog ("
+    },
+    "\"表示設定にはTrueまたはFalseを指定してください。\"": {
+      "kind": "translate",
+      "value": "Specify True or False for the display option."
+    },
+    "\"PDFファイルのパスが空または不正です。\"": {
+      "kind": "translate",
+      "value": "The PDF path is empty or invalid."
+    },
+    "\"ローカルの絶対パスまたはUNCパスを指定してください。URLは使用できません。\"": {
+      "kind": "translate",
+      "value": "Specify an absolute local path or a UNC path. URLs are not supported."
+    },
+    "\"ドライブ文字で始まる絶対パス、またはサーバー名・共有名を含む標準UNCパスを指定してください。\"": {
+      "kind": "translate",
+      "value": "Specify an absolute path beginning with a drive letter or a standard UNC path containing a server and share name."
+    },
+    "\"PDFファイル（.pdf）を指定してください: \"": {
+      "kind": "translate",
+      "value": "Specify a PDF file (.pdf): "
+    },
+    "\"PDFファイルが見つかりません: \"": {
+      "kind": "translate",
+      "value": "PDF file not found: "
+    },
+    "\"PDFファイルのパスを確認できませんでした (\"": {
+      "kind": "translate",
+      "value": "The PDF path could not be checked ("
+    },
+    "\"出力先はこのライブラリを取り込んだブックに限ります。\"": {
+      "kind": "translate",
+      "value": "Output is restricted to the workbook containing this library."
+    },
+    "\"通常のマクロ有効ブックに取り込んで実行してください。\"": {
+      "kind": "translate",
+      "value": "Import this module into a standard macro-enabled workbook."
+    },
+    "\"共有ブックの変更履歴が有効な状態では実行できません。\"": {
+      "kind": "translate",
+      "value": "This operation is unavailable while legacy shared-workbook change tracking is enabled."
+    },
+    "\"ブックの構成が保護されています。保護を解除してから再実行してください。\"": {
+      "kind": "translate",
+      "value": "The workbook structure is protected. Remove the protection before trying again."
+    },
+    "\"出力先シートの保護を解除してください: \"": {
+      "kind": "translate",
+      "value": "Unprotect the output sheet: "
+    },
+    "\"両方の結果を隠すには、このブックに別の表示シートが1枚必要です。\"": {
+      "kind": "translate",
+      "value": "At least one other sheet must remain visible to hide both result sheets."
+    },
+    "\"このブック形式の行数・列数の上限を超えています。\"": {
+      "kind": "translate",
+      "value": "The row or column limit of this workbook format has been exceeded."
+    },
+    "\"出力の拡張先に値または数式があります。既存データを変更せず中止しました: \"": {
+      "kind": "translate",
+      "value": "The output expansion area contains values or formulas. Existing data was left unchanged: "
+    },
+    "\"出力の管理範囲にテーブルがあります: \"": {
+      "kind": "translate",
+      "value": "The managed output area contains an Excel table: "
+    },
+    "\"出力の管理範囲にピボットテーブルがあります: \"": {
+      "kind": "translate",
+      "value": "The managed output area contains a PivotTable: "
+    },
+    "\"管理範囲の外まで続く結合セルがあります。既存データを変更せず中止しました: \"": {
+      "kind": "translate",
+      "value": "Merged cells extend outside the managed output area. Existing data was left unchanged: "
+    },
+    "\"別のブックのシートは復旧操作の対象にしません。\"": {
+      "kind": "translate",
+      "value": "Recovery will not modify a sheet in another workbook."
+    },
+    "\"新しく作った出力シートを削除できませんでした。\"": {
+      "kind": "translate",
+      "value": "The newly created output sheet could not be deleted."
+    },
+    "\"新しい出力部分の消去を確認できませんでした。\"": {
+      "kind": "translate",
+      "value": "Clearing the new output area could not be confirmed."
+    },
+    "\"出力値の復元を確認できません: \"": {
+      "kind": "translate",
+      "value": "Restoring the output values could not be confirmed: "
+    },
+    "\"出力値が数式へ変換されました。\"": {
+      "kind": "translate",
+      "value": "An output value was converted to a formula."
+    },
+    "\"結果シートの表示設定を確認できません。\"": {
+      "kind": "translate",
+      "value": "Could not verify the visibility of the result sheets."
+    },
+    "\"結果シートの表示設定を変更できませんでした: \"": {
+      "kind": "translate",
+      "value": "The output sheet visibility could not be changed: "
+    },
+    "\"出力画面の表示を一部設定できませんでした: \"": {
+      "kind": "translate",
+      "value": "Some output view settings could not be applied: "
+    },
+    "\"出力先と同名のワークシート以外のシートがあります: \"": {
+      "kind": "translate",
+      "value": "A non-worksheet sheet has the same name as an output sheet: "
+    },
+    "\"シート出力の上限（100,000行・120列）を超えています。\"": {
+      "kind": "translate",
+      "value": "Worksheet output exceeds the limit of 100,000 rows or 120 columns."
+    },
+    "\"シート出力の上限（2,000,000セル）を超えています。\"": {
+      "kind": "translate",
+      "value": "Worksheet output exceeds the limit of 2,000,000 cells."
+    },
+    "\"シートの管理情報が重複しています: \"": {
+      "kind": "translate",
+      "value": "Duplicate sheet ownership metadata: "
+    },
+    "\"シートの管理情報が重複しています。\"": {
+      "kind": "translate",
+      "value": "Duplicate sheet ownership metadata."
+    },
+    "\"シートの管理情報を確認できません。\"": {
+      "kind": "translate",
+      "value": "Could not verify sheet ownership metadata."
+    },
+    "\"同名のシートが別の用途に使われています。既存シートを変更せず中止しました: \"": {
+      "kind": "translate",
+      "value": "A sheet with the same name is used for another purpose. The update was stopped without modifying it: "
+    },
+    "\"文字シートの列数を確認できません。\"": {
+      "kind": "translate",
+      "value": "Could not verify the text sheet column count."
+    },
+    "\"レイアウトシートの列数を確認できません。\"": {
+      "kind": "translate",
+      "value": "Could not verify the layout sheet column count."
+    },
+    "\"文字シートの管理情報を確認できません。\"": {
+      "kind": "translate",
+      "value": "Could not verify the text sheet ownership metadata."
+    },
+    "\"レイアウトシートの管理情報を確認できません。\"": {
+      "kind": "translate",
+      "value": "Could not verify the layout sheet ownership metadata."
+    },
+    "\"列数の管理情報を確認できません。\"": {
+      "kind": "translate",
+      "value": "Could not verify the column count metadata."
+    },
+    "\"シートの管理数値が正しくありません。\"": {
+      "kind": "translate",
+      "value": "The sheet management number is invalid."
+    },
+    "\"意図しない結合セルを検出しました。\"": {
+      "kind": "translate",
+      "value": "An unexpected merged cell was detected."
+    },
+    "\"退避または復元したセルの値を確認できません。\"": {
+      "kind": "translate",
+      "value": "Could not verify the backed-up or restored cell values."
+    },
+    "\"退避または復元した数式の有無を確認できません。\"": {
+      "kind": "translate",
+      "value": "Could not verify the presence or absence of formulas in the backup or restored cells."
+    },
+    "\"退避または復元した数式を確認できません。\"": {
+      "kind": "translate",
+      "value": "Could not verify the backed-up or restored formulas."
+    },
+    "\"退避または復元した結合範囲を確認できません。\"": {
+      "kind": "translate",
+      "value": "Could not verify the backed-up or restored merged areas."
+    },
+    "\"退避または復元した表示形式を確認できません。\"": {
+      "kind": "translate",
+      "value": "Could not verify the backed-up or restored number formats."
+    }
+  },
+  "comment": {}
+}
