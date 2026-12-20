@@ -1,5 +1,19 @@
 # PDF Reader PQ
 
+## Import a PDF with 2.0.1
+
+Use desktop Excel on Windows with Power Query, its PDF connector and the Microsoft Mashup OLE DB provider. Import [the English module](v2.0.1/BAS/modPdfReaderPQ_2.0.1_en.bas) into a copy of your macro-enabled workbook. Run this line from a separate module to choose a PDF and write the results to a new sheet.
+
+```vb
+Call PDF_Import()
+```
+
+For text only, use `Set r = PDF_Read(path)`. See the [API](v2.0.1/API.md), [migration notes](v2.0.1/README.md) and [third-party notices](v2.0.1/THIRD_PARTY_NOTICES.md). Remove the old reader from the copy first. The former `PDF_ReadText` is now `PDF_Import` and returns a Dictionary.
+
+## 1.x files and usage
+
+The following documentation covers 1.x. For the current modules and checksums, use [v2.0.1](v2.0.1/).
+
 
 - Separately managed Common 1.0.2 foundation with the pre-split PQ 1.03 behavior and public API retained.
 - Japanese and English BAS verified on 32-bit and 64-bit Windows Excel in Japanese Office.

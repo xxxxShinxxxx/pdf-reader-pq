@@ -1,5 +1,21 @@
 # PDF Reader PQ
 
+## 2.0.1 で PDF を取り込む
+
+Windows 版 Excel と Power Query と PDF コネクタ、Microsoft Mashup OLE DB Providerを使用します。ブックのコピーに [日本語版の標準モジュール](v2.0.1/BAS/modPdfReaderPQ_2.0.1_ja.bas) を取り込んで、別の標準モジュールから次の1行を実行すると、ファイルを選んで新しいシートに出力できます。
+
+```vb
+Call PDF_Import()
+```
+
+本文だけを使う場合は `Set r = PDF_Read(path)` で結果を受け取れます。[API と戻り値](v2.0.1/API.ja.md) · [1.x からの移行](v2.0.1/README.md) · [第三者の権利表示](v2.0.1/THIRD_PARTY_NOTICES.md)
+
+1.x のモジュールはコピー側で先に取り外してください。旧版の `PDF_ReadText` は `PDF_Import` に変わり、戻り値は Dictionary です。日本語版は Excel 2024 の 64bit 環境でもサンプルの取り込みと検索を確認しました。全機能の検証は完了していません。
+
+## 1.x のファイルと使い方
+
+以下は旧版の記録です。2.0.1 のファイルとチェックサムは [v2.0.1](v2.0.1/) にまとめています。
+
 
 - Common 1.0.2とPQエンジンを独立管理する構成に整理し、分離前のPQ 1.03の機能・公開APIを維持しました。
 - 日本語版・英語版BASを32bit・64bit Excelの日本語Office環境で検証しました。
